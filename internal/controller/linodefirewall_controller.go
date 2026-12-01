@@ -25,7 +25,6 @@ import (
 
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/tools/events"
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
 	"sigs.k8s.io/cluster-api/util/predicates"
@@ -117,9 +116,9 @@ func (r *LinodeFirewallReconciler) NewScope(ctx context.Context, cl clients.K8sC
 func (r *LinodeFirewallReconciler) Apply(ctx context.Context, fwScope *scope.FirewallScope, logger logr.Logger) (ctrl.Result, error) {
 	if fwScope.LinodeFirewall.Spec.FirewallID != nil {
 		logger = logger.WithValues("fwID", *fwScope.LinodeFirewall.Spec.FirewallID)
-		fwScope.ErrorType = infrav1alpha2.UpdateFirewallError
+		fwScope.ActionType = scope.ActionTypeUpdate
 	} else {
-		fwScope.ErrorType = infrav1alpha2.CreateFirewallError
+		fwScope.ActionType = scope.ActionTypeCreate
 	}
 
 	err := reconcileFirewall(ctx, fwScope.Client, fwScope, logger)
@@ -134,11 +133,16 @@ func (r *LinodeFirewallReconciler) Apply(ctx context.Context, fwScope *scope.Fir
 	}
 
 	fwScope.LinodeFirewall.Status.Ready = true
+	fwScope.LinodeFirewall.Status.FailureReason = nil
+	fwScope.LinodeFirewall.Status.FailureMessage = nil
+
 	return ctrl.Result{}, nil
 }
 
 func (r *LinodeFirewallReconciler) Delete(ctx context.Context, fwScope *scope.FirewallScope, logger logr.Logger) (ctrl.Result, error) {
-	fwScope.ErrorType = infrav1alpha2.DeleteFirewallError
+	fwScope.LinodeFirewall.Status.Ready = false
+
+	fwScope.ActionType = scope.ActionTypeDelete
 
 	if fwScope.LinodeFirewall.Spec.FirewallID == nil {
 		logger.Info("Firewall ID is missing, nothing to do")
@@ -161,17 +165,25 @@ func (r *LinodeFirewallReconciler) Delete(ctx context.Context, fwScope *scope.Fi
 	return ctrl.Result{}, nil
 }
 
-func (r *LinodeFirewallReconciler) HandleFailureCondition(fwScope *scope.FirewallScope, err error) {
+func (r *LinodeFirewallReconciler) HandleFailureCondition(fwScope *scope.FirewallScope, err error) string {
+	var errType infrav1alpha2.FirewallStatusError
+	switch fwScope.ActionType {
+	case scope.ActionTypeCreate:
+		errType = infrav1alpha2.CreateFirewallError
+	case scope.ActionTypeUpdate:
+		errType = infrav1alpha2.UpdateFirewallError
+	case scope.ActionTypeDelete:
+		errType = infrav1alpha2.DeleteFirewallError
+	case scope.ActionTypeUnknown:
+		errType = infrav1alpha2.FirewallStatusError("UnknownError")
+	}
+
 	// Render error into string template to retain formatting verbs and percent-encoded text
-	r.Recorder.Eventf(fwScope.LinodeFirewall, nil, corev1.EventTypeWarning, string(fwScope.ErrorType), "Reconcile", "%s", err.Error())
+	r.Recorder.Eventf(fwScope.LinodeFirewall, nil, corev1.EventTypeWarning, string(errType), "Reconcile", "%s", err.Error())
 
 	fwScope.LinodeFirewall.Status.Ready = false
-	fwScope.LinodeFirewall.Status.FailureReason = &fwScope.ErrorType
+	fwScope.LinodeFirewall.Status.FailureReason = &errType
 	fwScope.LinodeFirewall.Status.FailureMessage = new(err.Error())
-	fwScope.LinodeFirewall.SetCondition(metav1.Condition{
-		Type:    clusterv1.ReadyCondition,
-		Status:  metav1.ConditionFalse,
-		Reason:  string(fwScope.ErrorType),
-		Message: err.Error(),
-	})
+
+	return string(errType)
 }

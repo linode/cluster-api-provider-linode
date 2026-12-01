@@ -37,8 +37,7 @@ type PlacementGroupScope struct {
 	LinodePlacementGroup *infrav1alpha2.LinodePlacementGroup
 	Cluster              *clusterv1.Cluster
 
-	// ErrorType represents the type of error that may occur during PlacementGroup reconciliation.
-	ErrorType infrav1alpha2.LinodePlacementGroupStatusError
+	ActionType
 }
 
 // PlacementGroupScopeParams defines the input parameters used to create a new Scope.
@@ -120,7 +119,6 @@ func NewPlacementGroupScope(ctx context.Context, linodeClientConfig ClientConfig
 		LinodePlacementGroup: params.LinodePlacementGroup,
 		PatchHelper:          helper,
 		Cluster:              params.Cluster,
-		ErrorType:            infrav1alpha2.LinodePlacementGroupStatusError("UnknownError"),
 	}, nil
 }
 
@@ -135,4 +133,12 @@ func (s *PlacementGroupScope) SetCredentialRefTokenForLinodeClients(ctx context.
 		return nil
 	}
 	return nil
+}
+
+func (s *PlacementGroupScope) ResourceCreated() bool {
+	return s.LinodePlacementGroup.Spec.PGID != nil
+}
+
+func (s *PlacementGroupScope) Action() ActionType {
+	return s.ActionType
 }

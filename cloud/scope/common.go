@@ -42,6 +42,20 @@ const (
 	defaultObjectStorageSignedUrlExpiry = 15 * time.Minute
 )
 
+// ActionType defines the type of action being performed on the resource.
+type ActionType uint
+
+const (
+	// ActionTypeUnknown indicates that the action being performed is unknown or not specified.
+	ActionTypeUnknown ActionType = iota
+	// ActionTypeCreate indicates that the action being performed is a create operation.
+	ActionTypeCreate
+	// ActionTypeUpdate indicates that the action being performed is an update operation.
+	ActionTypeUpdate
+	// ActionTypeDelete indicates that the action being performed is a delete operation.
+	ActionTypeDelete
+)
+
 type Option struct {
 	set func(client *linodego.Client)
 }

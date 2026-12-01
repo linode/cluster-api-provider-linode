@@ -39,6 +39,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/linode/cluster-api-provider-linode/clients"
+	cscope "github.com/linode/cluster-api-provider-linode/cloud/scope"
 	wrappedruntimeclient "github.com/linode/cluster-api-provider-linode/observability/wrappers/runtimeclient"
 	wrappedruntimereconciler "github.com/linode/cluster-api-provider-linode/observability/wrappers/runtimereconciler"
 	"github.com/linode/cluster-api-provider-linode/util"
@@ -77,7 +78,8 @@ type Reconciler[S scope, O client.Object] interface {
 	// Delete handles the deletion of the object.
 	Delete(context.Context, S, logr.Logger) (ctrl.Result, error)
 	// HandleFailureCondition handles the failure condition for a single reconciliation.
-	HandleFailureCondition(S, error)
+	// It also returns the error type to be set on the resource's Ready condition reason.
+	HandleFailureCondition(S, error) string
 }
 
 type scope interface {
@@ -87,6 +89,7 @@ type scope interface {
 	RemoveCredentialsRefFinalizer(context.Context) error
 	Close(context.Context) error
 	SetCredentialRefTokenForLinodeClients(context.Context) error
+	Action() cscope.ActionType
 }
 
 type object interface {
@@ -202,19 +205,32 @@ func (c *controller[S, O]) Reconcile(ctx context.Context, obj O) (res ctrl.Resul
 	// Defer function to handle failure conditions for either Delete/Apply, requeue logic, and patching the object.
 	defer func() {
 		if err != nil {
-			c.rec.HandleFailureCondition(recScope, err)
+			errType := c.rec.HandleFailureCondition(recScope, err)
+
+			cond := obj.GetCondition(string(clusterv1.ReadyCondition))
+			if cond == nil {
+				cond = &metav1.Condition{
+					Type:    string(clusterv1.ReadyCondition),
+					Message: err.Error(),
+				}
+			}
+			switch {
+			// If Reconciler returns ErrStuckReconcile, do not requeue
+			case errors.Is(err, ErrStuckReconcile):
+				cond.Status = metav1.ConditionFalse
+				cond.Reason = ReadyConditionReasonStuck
+				res = ctrl.Result{}
+				err = nil
+			case util.IsRetryableError(err):
+				cond.Status = metav1.ConditionUnknown
+				cond.Reason = ReadyConditionReasonReconciling
+			default:
+				cond.Status = metav1.ConditionFalse
+				cond.Reason = errType
+			}
+			obj.SetCondition(*cond)
 		}
-		// If Reconciler returns ErrStuckReconcile, do not requeue
-		if errors.Is(err, ErrStuckReconcile) {
-			obj.SetCondition(metav1.Condition{
-				Type:    string(clusterv1.ReadyCondition),
-				Status:  metav1.ConditionFalse,
-				Reason:  ReadyConditionReasonStuck,
-				Message: err.Error(),
-			})
-			res = ctrl.Result{}
-			err = nil
-		}
+
 		if patchErr := recScope.Close(ctx); patchErr != nil && utilerrors.FilterOut(util.UnwrapError(patchErr), apierrors.IsNotFound) != nil {
 			logger.Error(patchErr, "failed to patch")
 			err = errors.Join(err, patchErr)
@@ -331,9 +347,12 @@ func (c *controller[S, O]) handleApply(ctx context.Context, recScope S, obj O, l
 		return ctrl.Result{}, err
 	}
 
-	if err := recScope.AddCredentialsRefFinalizer(ctx); err != nil {
-		logger.Error(err, "failed to add credentials ref finalizer")
-		return ctrl.Result{}, err
+	// Only add the credentials ref finalizer to the secret if the cloud resource is being created.
+	if recScope.Action() == cscope.ActionTypeCreate {
+		if err := recScope.AddCredentialsRefFinalizer(ctx); err != nil {
+			logger.Error(err, "failed to add credentials ref finalizer")
+			return ctrl.Result{}, err
+		}
 	}
 
 	// Set the pending Ready condition while we are mid-reconcile.

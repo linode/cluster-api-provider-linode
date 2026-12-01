@@ -109,7 +109,7 @@ func (r *LinodePlacementGroupReconciler) Apply(ctx context.Context, pgScope *sco
 		return ctrl.Result{}, nil
 	}
 
-	pgScope.ErrorType = infrav1alpha2.CreatePlacementGroupError
+	pgScope.ActionType = scope.ActionTypeCreate
 
 	err := r.reconcilePlacementGroup(ctx, pgScope, logger)
 	if err != nil {
@@ -118,11 +118,16 @@ func (r *LinodePlacementGroupReconciler) Apply(ctx context.Context, pgScope *sco
 	}
 
 	pgScope.LinodePlacementGroup.Status.Ready = true
+	pgScope.LinodePlacementGroup.Status.FailureReason = nil
+	pgScope.LinodePlacementGroup.Status.FailureMessage = nil
+
 	return ctrl.Result{}, nil
 }
 
 func (r *LinodePlacementGroupReconciler) Delete(ctx context.Context, pgScope *scope.PlacementGroupScope, logger logr.Logger) (ctrl.Result, error) {
-	pgScope.ErrorType = infrav1alpha2.DeletePlacementGroupError
+	pgScope.LinodePlacementGroup.Status.Ready = false
+
+	pgScope.ActionType = scope.ActionTypeDelete
 
 	res, err := r.deletePlacementGroup(ctx, logger, pgScope)
 	if err != nil {
@@ -217,17 +222,25 @@ func (r *LinodePlacementGroupReconciler) deletePlacementGroup(ctx context.Contex
 	return ctrl.Result{}, nil
 }
 
-func (r *LinodePlacementGroupReconciler) HandleFailureCondition(pgScope *scope.PlacementGroupScope, err error) {
+func (r *LinodePlacementGroupReconciler) HandleFailureCondition(pgScope *scope.PlacementGroupScope, err error) string {
+	var errType infrav1alpha2.LinodePlacementGroupStatusError
+	switch pgScope.ActionType {
+	case scope.ActionTypeCreate:
+		errType = infrav1alpha2.CreatePlacementGroupError
+	case scope.ActionTypeUpdate:
+		// no-op
+	case scope.ActionTypeDelete:
+		errType = infrav1alpha2.DeletePlacementGroupError
+	case scope.ActionTypeUnknown:
+		errType = infrav1alpha2.LinodePlacementGroupStatusError("UnknownError")
+	}
+
 	// Render error into string template to retain formatting verbs and percent-encoded text
-	r.Recorder.Eventf(pgScope.LinodePlacementGroup, nil, corev1.EventTypeWarning, string(pgScope.ErrorType), "Reconcile", "%s", err.Error())
+	r.Recorder.Eventf(pgScope.LinodePlacementGroup, nil, corev1.EventTypeWarning, string(errType), "Reconcile", "%s", err.Error())
 
 	pgScope.LinodePlacementGroup.Status.Ready = false
-	pgScope.LinodePlacementGroup.Status.FailureReason = &pgScope.ErrorType
+	pgScope.LinodePlacementGroup.Status.FailureReason = &errType
 	pgScope.LinodePlacementGroup.Status.FailureMessage = new(err.Error())
-	pgScope.LinodePlacementGroup.SetCondition(metav1.Condition{
-		Type:    clusterv1.ReadyCondition,
-		Status:  metav1.ConditionFalse,
-		Reason:  string(pgScope.ErrorType),
-		Message: err.Error(),
-	})
+
+	return string(errType)
 }

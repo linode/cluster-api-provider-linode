@@ -106,10 +106,10 @@ func (r *LinodeVPCReconciler) NewScope(ctx context.Context, cl clients.K8sClient
 func (r *LinodeVPCReconciler) Apply(ctx context.Context, vpcScope *scope.VPCScope, logger logr.Logger) (ctrl.Result, error) {
 	if vpcScope.LinodeVPC.Spec.VPCID != nil {
 		logger.Info("updating vpc")
-		vpcScope.ErrorType = infrav1alpha2.UpdateVPCError
+		vpcScope.ActionType = scope.ActionTypeUpdate
 	} else {
 		logger.Info("creating vpc")
-		vpcScope.ErrorType = infrav1alpha2.CreateVPCError
+		vpcScope.ActionType = scope.ActionTypeCreate
 	}
 
 	err := reconcileVPC(ctx, vpcScope, logger)
@@ -119,11 +119,16 @@ func (r *LinodeVPCReconciler) Apply(ctx context.Context, vpcScope *scope.VPCScop
 	}
 
 	vpcScope.LinodeVPC.Status.Ready = true
+	vpcScope.LinodeVPC.Status.FailureReason = nil
+	vpcScope.LinodeVPC.Status.FailureMessage = nil
+
 	return ctrl.Result{}, nil
 }
 
 func (r *LinodeVPCReconciler) Delete(ctx context.Context, vpcScope *scope.VPCScope, logger logr.Logger) (ctrl.Result, error) {
-	vpcScope.ErrorType = infrav1alpha2.DeleteVPCError
+	vpcScope.LinodeVPC.Status.Ready = false
+
+	vpcScope.ActionType = scope.ActionTypeDelete
 
 	if vpcScope.LinodeVPC.Spec.Retain {
 		return r.handleRetainedVPC(ctx, logger, vpcScope)
@@ -280,17 +285,25 @@ func (r *LinodeVPCReconciler) deleteVPCResources(ctx context.Context, logger log
 	return nil
 }
 
-func (r *LinodeVPCReconciler) HandleFailureCondition(vpcScope *scope.VPCScope, err error) {
+func (r *LinodeVPCReconciler) HandleFailureCondition(vpcScope *scope.VPCScope, err error) string {
+	var errType infrav1alpha2.VPCStatusError
+	switch vpcScope.ActionType {
+	case scope.ActionTypeCreate:
+		errType = infrav1alpha2.CreateVPCError
+	case scope.ActionTypeUpdate:
+		errType = infrav1alpha2.UpdateVPCError
+	case scope.ActionTypeDelete:
+		errType = infrav1alpha2.DeleteVPCError
+	case scope.ActionTypeUnknown:
+		errType = infrav1alpha2.VPCStatusError("UnknownError")
+	}
+
 	// Render error into string template to retain formatting verbs and percent-encoded text
-	r.Recorder.Eventf(vpcScope.LinodeVPC, nil, corev1.EventTypeWarning, string(vpcScope.ErrorType), "Reconcile", "%s", err.Error())
+	r.Recorder.Eventf(vpcScope.LinodeVPC, nil, corev1.EventTypeWarning, string(errType), "Reconcile", "%s", err.Error())
 
 	vpcScope.LinodeVPC.Status.Ready = false
-	vpcScope.LinodeVPC.Status.FailureReason = &vpcScope.ErrorType
+	vpcScope.LinodeVPC.Status.FailureReason = &errType
 	vpcScope.LinodeVPC.Status.FailureMessage = new(err.Error())
-	vpcScope.LinodeVPC.SetCondition(metav1.Condition{
-		Type:    clusterv1.ReadyCondition,
-		Status:  metav1.ConditionFalse,
-		Reason:  string(vpcScope.ErrorType),
-		Message: err.Error(),
-	})
+
+	return string(errType)
 }
