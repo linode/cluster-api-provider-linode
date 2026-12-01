@@ -37,8 +37,7 @@ type VPCScope struct {
 	LinodeVPC    *infrav1alpha2.LinodeVPC
 	Cluster      *clusterv1.Cluster
 
-	// ErrorType represents the type of error that may occur during VPC reconciliation.
-	ErrorType infrav1alpha2.VPCStatusError
+	ActionType
 }
 
 // VPCScopeParams defines the input parameters used to create a new Scope.
@@ -68,13 +67,14 @@ func NewVPCScope(ctx context.Context, linodeClientConfig ClientConfig, params VP
 		return nil, err
 	}
 
+	params.LinodeVPC.Status.Ready = false
+
 	vpcScope := &VPCScope{
 		Client:       params.Client,
 		LinodeClient: linodeClient,
 		LinodeVPC:    params.LinodeVPC,
 		PatchHelper:  helper,
 		Cluster:      params.Cluster,
-		ErrorType:    infrav1alpha2.VPCStatusError("UnknownError"),
 	}
 
 	return vpcScope, nil
@@ -137,4 +137,8 @@ func (s *VPCScope) SetCredentialRefTokenForLinodeClients(ctx context.Context) er
 		return nil
 	}
 	return nil
+}
+
+func (s *VPCScope) Action() ActionType {
+	return s.ActionType
 }

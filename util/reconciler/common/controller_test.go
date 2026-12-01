@@ -26,6 +26,7 @@ import (
 
 	infrav1alpha2 "github.com/linode/cluster-api-provider-linode/api/v1alpha2"
 	"github.com/linode/cluster-api-provider-linode/clients"
+	cscope "github.com/linode/cluster-api-provider-linode/cloud/scope"
 )
 
 type controllerTestScope struct {
@@ -35,6 +36,7 @@ type controllerTestScope struct {
 	removeCredentialsRefFinalizerErr error
 	closeErr                         error
 	setCredentialRefTokenErr         error
+	actionType                       cscope.ActionType
 }
 
 func (s *controllerTestScope) AddFinalizer(context.Context) error {
@@ -64,6 +66,10 @@ func (s *controllerTestScope) Close(context.Context) error {
 func (s *controllerTestScope) SetCredentialRefTokenForLinodeClients(context.Context) error {
 	s.calls = append(s.calls, "set-credential-token")
 	return s.setCredentialRefTokenErr
+}
+
+func (s *controllerTestScope) Action() cscope.ActionType {
+	return s.actionType
 }
 
 type controllerTestReconciler struct {
@@ -101,8 +107,9 @@ func (r *controllerTestReconciler) Delete(context.Context, *controllerTestScope,
 	r.scope.calls = append(r.scope.calls, "delete")
 	return r.deleteResult, r.deleteErr
 }
-func (r *controllerTestReconciler) HandleFailureCondition(_ *controllerTestScope, err error) {
+func (r *controllerTestReconciler) HandleFailureCondition(_ *controllerTestScope, err error) string {
 	r.failureErrors = append(r.failureErrors, err)
+	return "TestFailure"
 }
 
 func newControllerTest(t *testing.T, object *infrav1alpha2.LinodeVPC, scope *controllerTestScope) (*controllerTestReconciler, *controller[*controllerTestScope, *infrav1alpha2.LinodeVPC]) {
@@ -152,7 +159,9 @@ func TestControllerReconcileApply(t *testing.T) {
 
 	t.Run("success marks ready and closes scope", func(t *testing.T) {
 		t.Parallel()
-		scope := &controllerTestScope{}
+		scope := &controllerTestScope{
+			actionType: cscope.ActionTypeCreate,
+		}
 		rec, controller := newControllerTest(t, newControllerTestObject(), scope)
 
 		result, err := controller.Reconcile(context.Background(), rec.object)
@@ -240,6 +249,7 @@ func TestControllerReconcileApply(t *testing.T) {
 				name: "credentials finalizer",
 				configure: func(scope *controllerTestScope, err error) {
 					scope.addCredentialsRefFinalizerErr = err
+					scope.actionType = cscope.ActionTypeCreate
 				},
 				wantCalls: []string{"set-credential-token", "add-finalizer", "add-credentials-finalizer", "close"},
 			},

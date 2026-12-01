@@ -35,8 +35,7 @@ type FirewallScope struct {
 	LinodeFirewall *infrav1alpha2.LinodeFirewall
 	Cluster        *clusterv1.Cluster
 
-	// ErrorType represents the type of error that may occur during Firewall reconciliation.
-	ErrorType infrav1alpha2.FirewallStatusError
+	ActionType
 }
 
 // FirewallScopeParams defines the input parameters used to create a new Scope.
@@ -72,7 +71,6 @@ func NewFirewallScope(ctx context.Context, linodeClientConfig ClientConfig, para
 		LinodeFirewall: params.LinodeFirewall,
 		PatchHelper:    helper,
 		Cluster:        params.Cluster,
-		ErrorType:      infrav1alpha2.FirewallStatusError("UnknownError"),
 	}, nil
 }
 
@@ -138,4 +136,8 @@ func (s *FirewallScope) SetCredentialRefTokenForLinodeClients(ctx context.Contex
 		return nil
 	}
 	return nil
+}
+
+func (s *FirewallScope) Action() ActionType {
+	return s.ActionType
 }
