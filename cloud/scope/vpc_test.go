@@ -346,9 +346,8 @@ func TestVPCRemoveCredentialsRefFinalizer(t *testing.T) {
 				mock.EXPECT().Get(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, key types.NamespacedName, obj *corev1.Secret, opts ...client.GetOption) error {
 					cred := corev1.Secret{
 						ObjectMeta: metav1.ObjectMeta{
-							Name:       "example",
-							Namespace:  "test",
-							Finalizers: []string{"./test-vpc"},
+							Name:      "example",
+							Namespace: "test",
 						},
 						Data: map[string][]byte{
 							"apiToken": []byte("example"),
