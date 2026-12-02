@@ -231,7 +231,8 @@ func (c *controller[S, O]) Reconcile(ctx context.Context, obj O) (res ctrl.Resul
 				reason = ReadyConditionReasonStuck
 				res = ctrl.Result{}
 				err = nil
-			case util.IsRetryableError(err) && !reconciler.HasStaleCondition(obj.GetCondition(string(clusterv1.ReadyCondition)), c.timeout()):
+			// If error is a retryable error and the object is not being deleted or the ready condition is not stale, maintain an unknown status
+			case util.IsRetryableError(err) && (obj.GetDeletionTimestamp().IsZero() || !reconciler.HasStaleCondition(obj.GetCondition(string(clusterv1.ReadyCondition)), c.timeout())):
 				status = metav1.ConditionUnknown
 				reason = ReadyConditionReasonReconciling
 			}
@@ -254,7 +255,7 @@ func (c *controller[S, O]) Reconcile(ctx context.Context, obj O) (res ctrl.Resul
 	}()
 
 	if !obj.GetDeletionTimestamp().IsZero() {
-		res, err, preserveReadyCondition = c.handleDelete(ctx, recScope, obj, logger)
+		res, preserveReadyCondition, err = c.handleDelete(ctx, recScope, obj, logger)
 		return res, err
 	}
 
@@ -310,13 +311,13 @@ func (c *controller[S, O]) createScope(ctx context.Context, obj O, cluster *clus
 	return newScope(ctx, c.cl, obj, cluster)
 }
 
-func (c *controller[S, O]) handleDelete(ctx context.Context, recScope S, obj O, logger logr.Logger) (ctrl.Result, error, bool) {
+func (c *controller[S, O]) handleDelete(ctx context.Context, recScope S, obj O, logger logr.Logger) (ctrl.Result, bool, error) {
 	logger.Info("deleting")
 
 	// Override the controller credentials with ones from the object's secret reference when supplied.
 	if err := recScope.SetCredentialRefTokenForLinodeClients(ctx); err != nil {
 		logger.Error(err, "failed to update Linode client token from credential ref")
-		return ctrl.Result{}, err, false
+		return ctrl.Result{}, false, err
 	}
 
 	setReadyCondition(obj, metav1.ConditionFalse, "Deleting", fmt.Sprintf("%s is being deleted", c.rec.Name()))
@@ -326,11 +327,11 @@ func (c *controller[S, O]) handleDelete(ctx context.Context, recScope S, obj O, 
 		// Preserve a specific blocking condition set by this delete attempt.
 		cond := obj.GetCondition(string(clusterv1.ReadyCondition))
 		preserve := cond != nil && cond.Status == metav1.ConditionFalse && cond.Reason == clusterv1.NotDeletingReason
-		return res, err, preserve
+		return res, preserve, err
 	}
 	//nolint:staticcheck // Support deprecated Requeue until it is removed
 	if res.RequeueAfter > 0 || res.Requeue {
-		return res, nil, false
+		return res, false, nil
 	}
 
 	err = recScope.RemoveCredentialsRefFinalizer(ctx)
@@ -338,14 +339,14 @@ func (c *controller[S, O]) handleDelete(ctx context.Context, recScope S, obj O, 
 		logger.Error(err, "failed to remove credentials ref finalizer")
 		if obj.GetDeletionTimestamp().Add(c.timeout()).After(time.Now()) {
 			logger.Info("re-queuing deletion")
-			return ctrl.Result{RequeueAfter: reconciler.WithJitter(c.rec.RequeueAfter())}, nil, false
+			return ctrl.Result{RequeueAfter: reconciler.WithJitter(c.rec.RequeueAfter())}, false, nil
 		}
-		return ctrl.Result{}, err, false
+		return ctrl.Result{}, false, err
 	}
 
 	recScope.RemoveFinalizer()
 
-	return ctrl.Result{}, nil, false
+	return ctrl.Result{}, false, nil
 }
 
 func (c *controller[S, O]) handleApply(ctx context.Context, recScope S, obj O, logger logr.Logger) (ctrl.Result, error) {
