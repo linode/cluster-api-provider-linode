@@ -994,7 +994,7 @@ func (r *LinodeMachineReconciler) reconcileFirewallID(ctx context.Context, logge
 			}
 		case linodego.GenerationLinode:
 			if desiredFWID != 0 {
-				if err := r.reconcileLinodeInterfaceFirewalls(ctx, logger, machineScope, ifaceFWIDs, desiredFWID); err != nil {
+				if err := r.reconcileLinodeInterfaceFirewalls(ctx, logger, machineScope, instanceID, ifaceFWIDs, desiredFWID); err != nil {
 					return ctrl.Result{RequeueAfter: reconciler.WithJitter(reconciler.DefaultMachineControllerRetryDelay)}, nil //nolint:nilerr // error is logged and requeued, not returned
 				}
 			}
@@ -1009,49 +1009,23 @@ func (r *LinodeMachineReconciler) reconcileFirewallID(ctx context.Context, logge
 
 // reconcileLinodeInterfaceFirewalls ensures each Linode Interface is attached to the desired firewall,
 // cleaning up its device from any previously attached firewalls.
-func (r *LinodeMachineReconciler) reconcileLinodeInterfaceFirewalls(ctx context.Context, logger logr.Logger, machineScope *scope.MachineScope, ifaceFWIDs map[int][]int, desiredFWID int) error {
+func (r *LinodeMachineReconciler) reconcileLinodeInterfaceFirewalls(ctx context.Context, logger logr.Logger, machineScope *scope.MachineScope, instanceID int, ifaceFWIDs map[int][]int, desiredFWID int) error {
 	for ifaceID, currentFWIDs := range ifaceFWIDs {
 		if slices.Contains(currentFWIDs, desiredFWID) {
 			// this interface is already attached to the desired firewall
 			continue
 		}
 
-		r.cleanupOldInterfaceFirewallDevices(ctx, logger, machineScope, ifaceID, currentFWIDs)
-
-		// on the desired firewall create the linode_interface device
-		if _, err := machineScope.LinodeClient.CreateFirewallDevice(ctx, desiredFWID,
-			linodego.FirewallDeviceCreateOptions{
-				Type: linodego.FirewallDeviceLinodeInterface,
-				ID:   ifaceID,
+		if _, err := machineScope.LinodeClient.UpdateInterface(ctx, instanceID, ifaceID,
+			linodego.LinodeInterfaceUpdateOptions{
+				FirewallID: &desiredFWID,
 			},
 		); err != nil {
-			logger.Error(err, "Failed to create firewall device for Linode instance", "fwID", desiredFWID, "ifaceID", ifaceID)
+			logger.Error(err, "Failed to update firewallID for Linode Interface", "fwID", desiredFWID, "ifaceID", ifaceID)
 			return err
 		}
 	}
 	return nil
-}
-
-// cleanupOldInterfaceFirewallDevices removes the given interface's firewall device from each of its
-// previously attached firewalls. Failures are logged but not treated as fatal since a stale device left
-// behind does not block progress and will be retried on the next reconcile.
-func (r *LinodeMachineReconciler) cleanupOldInterfaceFirewallDevices(ctx context.Context, logger logr.Logger, machineScope *scope.MachineScope, ifaceID int, oldFWIDs []int) {
-	for _, fwID := range oldFWIDs {
-		deviceID, err := r.findFirewallDeviceID(ctx, machineScope, fwID, ifaceID)
-		if err != nil {
-			logger.Error(err, "Failed to list firewall devices for Linode firewall", "fwID", fwID, "ifaceID", ifaceID)
-			continue
-		}
-		if deviceID == 0 {
-			// no matching device found for this interface on this firewall; nothing to clean up
-			logger.Info("No matching firewall device for Linode firewall", "fwID", fwID)
-			continue
-		}
-
-		if err := utilerrors.FilterOut(machineScope.LinodeClient.DeleteFirewallDevice(ctx, fwID, deviceID), linodego.IsNotFound); err != nil {
-			logger.Error(err, "Failed to delete firewall device for Linode instance interface", "fwID", fwID, "ifaceID", ifaceID, "deviceID", deviceID)
-		}
-	}
 }
 
 func (r *LinodeMachineReconciler) reconcileDelete(
