@@ -181,9 +181,11 @@ func (r *LinodeFirewallReconciler) HandleFailureCondition(fwScope *scope.Firewal
 	// Render error into string template to retain formatting verbs and percent-encoded text
 	r.Recorder.Eventf(fwScope.LinodeFirewall, nil, corev1.EventTypeWarning, string(errType), "Reconcile", "%s", err.Error())
 
-	fwScope.LinodeFirewall.Status.Ready = false
-	fwScope.LinodeFirewall.Status.FailureReason = &errType
-	fwScope.LinodeFirewall.Status.FailureMessage = new(err.Error())
+	if !util.IsRetryableError(err) {
+		fwScope.LinodeFirewall.Status.Ready = false
+		fwScope.LinodeFirewall.Status.FailureReason = &errType
+		fwScope.LinodeFirewall.Status.FailureMessage = new(err.Error())
+	}
 
 	return string(errType)
 }

@@ -232,6 +232,7 @@ func (r *LinodePlacementGroupReconciler) HandleFailureCondition(pgScope *scope.P
 		errType = infrav1alpha2.CreatePlacementGroupError
 	case scope.ActionTypeUpdate:
 		// no-op
+		errType = infrav1alpha2.LinodePlacementGroupStatusError("UnknownError")
 	case scope.ActionTypeDelete:
 		errType = infrav1alpha2.DeletePlacementGroupError
 	case scope.ActionTypeUnknown:
@@ -241,9 +242,11 @@ func (r *LinodePlacementGroupReconciler) HandleFailureCondition(pgScope *scope.P
 	// Render error into string template to retain formatting verbs and percent-encoded text
 	r.Recorder.Eventf(pgScope.LinodePlacementGroup, nil, corev1.EventTypeWarning, string(errType), "Reconcile", "%s", err.Error())
 
-	pgScope.LinodePlacementGroup.Status.Ready = false
-	pgScope.LinodePlacementGroup.Status.FailureReason = &errType
-	pgScope.LinodePlacementGroup.Status.FailureMessage = new(err.Error())
+	if !util.IsRetryableError(err) {
+		pgScope.LinodePlacementGroup.Status.Ready = false
+		pgScope.LinodePlacementGroup.Status.FailureReason = &errType
+		pgScope.LinodePlacementGroup.Status.FailureMessage = new(err.Error())
+	}
 
 	return string(errType)
 }

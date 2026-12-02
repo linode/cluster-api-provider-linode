@@ -212,7 +212,7 @@ func (r *LinodeVPCReconciler) handleRetainedSubnets(ctx context.Context, logger 
 					Reason:  clusterv1.NotDeletingReason,
 					Message: fmt.Sprintf("will not delete subnet %d with node(s) attached", subnet.SubnetID),
 				})
-				return fmt.Errorf("will not delete subnet %d with node(s) attached: %w", subnet.SubnetID, common.ErrStuckReconcile)
+				return fmt.Errorf("will not delete subnet %d with node(s) attached", subnet.SubnetID)
 			}
 		}
 
@@ -265,7 +265,7 @@ func (r *LinodeVPCReconciler) deleteVPCResources(ctx context.Context, logger log
 			Reason:  clusterv1.NotDeletingReason,
 			Message: "skipped due to node(s) attached",
 		})
-		return fmt.Errorf("will not delete VPC with node(s) attached: %w", common.ErrStuckReconcile)
+		return errors.New("will not delete VPC with node(s) attached")
 	}
 
 	if err := vpcScope.LinodeClient.DeleteVPC(ctx, *vpcScope.LinodeVPC.Spec.VPCID); err != nil {
@@ -299,9 +299,11 @@ func (r *LinodeVPCReconciler) HandleFailureCondition(vpcScope *scope.VPCScope, e
 	// Render error into string template to retain formatting verbs and percent-encoded text
 	r.Recorder.Eventf(vpcScope.LinodeVPC, nil, corev1.EventTypeWarning, string(errType), "Reconcile", "%s", err.Error())
 
-	vpcScope.LinodeVPC.Status.Ready = false
-	vpcScope.LinodeVPC.Status.FailureReason = &errType
-	vpcScope.LinodeVPC.Status.FailureMessage = new(err.Error())
+	if !util.IsRetryableError(err) {
+		vpcScope.LinodeVPC.Status.Ready = false
+		vpcScope.LinodeVPC.Status.FailureReason = &errType
+		vpcScope.LinodeVPC.Status.FailureMessage = new(err.Error())
+	}
 
 	return string(errType)
 }
