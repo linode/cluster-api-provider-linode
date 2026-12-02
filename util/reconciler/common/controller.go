@@ -99,6 +99,17 @@ type object interface {
 	GetCondition(string) *metav1.Condition
 }
 
+func setReadyCondition(obj object, status metav1.ConditionStatus, reason, message string) {
+	cond := metav1.Condition{Type: string(clusterv1.ReadyCondition)}
+	if current := obj.GetCondition(cond.Type); current != nil && current.Status == status {
+		cond = *current
+	}
+	cond.Status = status
+	cond.Reason = reason
+	cond.Message = message
+	obj.SetCondition(cond)
+}
+
 type controller[S scope, O object] struct {
 	rec          Reconciler[S, O]
 	cl           clients.K8sClient
@@ -202,33 +213,38 @@ func (c *controller[S, O]) Reconcile(ctx context.Context, obj O) (res ctrl.Resul
 		return res, err
 	}
 
+	var prevCond *metav1.Condition
+	if cond := obj.GetCondition(string(clusterv1.ReadyCondition)); cond != nil {
+		prevCond = cond.DeepCopy()
+	}
+	var preserveReadyCondition bool
+
 	// Defer function to handle failure conditions for either Delete/Apply, requeue logic, and patching the object.
 	defer func() {
 		if err != nil {
-			errType := c.rec.HandleFailureCondition(recScope, err)
-
-			cond := obj.GetCondition(string(clusterv1.ReadyCondition))
-			if cond == nil {
-				cond = &metav1.Condition{
-					Type:    string(clusterv1.ReadyCondition),
-					Message: err.Error(),
-				}
-			}
+			reason := c.rec.HandleFailureCondition(recScope, err)
+			status := metav1.ConditionFalse
+			message := err.Error()
 			switch {
 			// If Reconciler returns ErrStuckReconcile, do not requeue
 			case errors.Is(err, ErrStuckReconcile):
-				cond.Status = metav1.ConditionFalse
-				cond.Reason = ReadyConditionReasonStuck
+				reason = ReadyConditionReasonStuck
 				res = ctrl.Result{}
 				err = nil
-			case util.IsRetryableError(err):
-				cond.Status = metav1.ConditionUnknown
-				cond.Reason = ReadyConditionReasonReconciling
-			default:
-				cond.Status = metav1.ConditionFalse
-				cond.Reason = errType
+			case util.IsRetryableError(err) && !reconciler.HasStaleCondition(obj.GetCondition(string(clusterv1.ReadyCondition)), c.timeout()):
+				status = metav1.ConditionUnknown
+				reason = ReadyConditionReasonReconciling
 			}
-			obj.SetCondition(*cond)
+			if !preserveReadyCondition {
+				setReadyCondition(obj, status, reason, message)
+			}
+		}
+
+		// Intermediate states are not persisted, so compare the final status to the original.
+		if cond := obj.GetCondition(string(clusterv1.ReadyCondition)); prevCond != nil && cond != nil && cond.Status == prevCond.Status {
+			updated := *cond
+			updated.LastTransitionTime = prevCond.LastTransitionTime
+			obj.SetCondition(updated)
 		}
 
 		if patchErr := recScope.Close(ctx); patchErr != nil && utilerrors.FilterOut(util.UnwrapError(patchErr), apierrors.IsNotFound) != nil {
@@ -238,7 +254,8 @@ func (c *controller[S, O]) Reconcile(ctx context.Context, obj O) (res ctrl.Resul
 	}()
 
 	if !obj.GetDeletionTimestamp().IsZero() {
-		return c.handleDelete(ctx, recScope, obj, logger)
+		res, err, preserveReadyCondition = c.handleDelete(ctx, recScope, obj, logger)
+		return res, err
 	}
 
 	return c.handleApply(ctx, recScope, obj, logger)
@@ -293,29 +310,27 @@ func (c *controller[S, O]) createScope(ctx context.Context, obj O, cluster *clus
 	return newScope(ctx, c.cl, obj, cluster)
 }
 
-func (c *controller[S, O]) handleDelete(ctx context.Context, recScope S, obj O, logger logr.Logger) (ctrl.Result, error) {
+func (c *controller[S, O]) handleDelete(ctx context.Context, recScope S, obj O, logger logr.Logger) (ctrl.Result, error, bool) {
 	logger.Info("deleting")
 
 	// Override the controller credentials with ones from the object's secret reference when supplied.
 	if err := recScope.SetCredentialRefTokenForLinodeClients(ctx); err != nil {
 		logger.Error(err, "failed to update Linode client token from credential ref")
-		return ctrl.Result{}, err
+		return ctrl.Result{}, err, false
 	}
 
-	obj.SetCondition(metav1.Condition{
-		Type:    string(clusterv1.ReadyCondition),
-		Status:  metav1.ConditionFalse,
-		Reason:  "Deleting",
-		Message: fmt.Sprintf("%s is being deleted", c.rec.Name()),
-	})
+	setReadyCondition(obj, metav1.ConditionFalse, "Deleting", fmt.Sprintf("%s is being deleted", c.rec.Name()))
 
 	res, err := c.rec.Delete(ctx, recScope, logger)
 	if err != nil {
-		return res, err
+		// Preserve a specific blocking condition set by this delete attempt.
+		cond := obj.GetCondition(string(clusterv1.ReadyCondition))
+		preserve := cond != nil && cond.Status == metav1.ConditionFalse && cond.Reason == clusterv1.NotDeletingReason
+		return res, err, preserve
 	}
 	//nolint:staticcheck // Support deprecated Requeue until it is removed
 	if res.RequeueAfter > 0 || res.Requeue {
-		return res, nil
+		return res, nil, false
 	}
 
 	err = recScope.RemoveCredentialsRefFinalizer(ctx)
@@ -323,14 +338,14 @@ func (c *controller[S, O]) handleDelete(ctx context.Context, recScope S, obj O, 
 		logger.Error(err, "failed to remove credentials ref finalizer")
 		if obj.GetDeletionTimestamp().Add(c.timeout()).After(time.Now()) {
 			logger.Info("re-queuing deletion")
-			return ctrl.Result{RequeueAfter: reconciler.WithJitter(c.rec.RequeueAfter())}, nil
+			return ctrl.Result{RequeueAfter: reconciler.WithJitter(c.rec.RequeueAfter())}, nil, false
 		}
-		return ctrl.Result{}, err
+		return ctrl.Result{}, err, false
 	}
 
 	recScope.RemoveFinalizer()
 
-	return ctrl.Result{}, nil
+	return ctrl.Result{}, nil, false
 }
 
 func (c *controller[S, O]) handleApply(ctx context.Context, recScope S, obj O, logger logr.Logger) (ctrl.Result, error) {
@@ -355,31 +370,20 @@ func (c *controller[S, O]) handleApply(ctx context.Context, recScope S, obj O, l
 		}
 	}
 
-	// Set the pending Ready condition while we are mid-reconcile.
-	// Check for an existing Ready condition so we don't overwrite its LastTransitionTime.
-	// LastTransitionTime is only preserved for an existing Unknown+Reconciling condition.
+	message := fmt.Sprintf("%s is being reconciled", c.rec.Name())
 	cond := obj.GetCondition(string(clusterv1.ReadyCondition))
-	if cond == nil || cond.Status != metav1.ConditionUnknown || cond.Reason != ReadyConditionReasonReconciling {
-		cond = &metav1.Condition{
-			Type:    string(clusterv1.ReadyCondition),
-			Message: fmt.Sprintf("%s is being reconciled", c.rec.Name()),
-		}
+	if cond != nil && cond.Status == metav1.ConditionUnknown && cond.Reason == ReadyConditionReasonReconciling {
+		message = cond.Message
 	}
-	cond.Status = metav1.ConditionUnknown
-	cond.Reason = ReadyConditionReasonReconciling
-	obj.SetCondition(*cond)
+	setReadyCondition(obj, metav1.ConditionUnknown, ReadyConditionReasonReconciling, message)
 
 	res, err := c.rec.Apply(ctx, recScope, logger)
 	if err != nil {
-		if util.IsRetryableError(err) && !reconciler.HasStaleCondition(obj.GetCondition(string(clusterv1.ReadyCondition)), c.timeout()) {
+		if !errors.Is(err, ErrStuckReconcile) && util.IsRetryableError(err) && !reconciler.HasStaleCondition(obj.GetCondition(string(clusterv1.ReadyCondition)), c.timeout()) {
 			// Surface retryable errors by the Reconciler-implemented failure handler
 			// to allow recording events and updating resource status.
 			c.rec.HandleFailureCondition(recScope, err)
-			// But ensure we retain a Unknown+Reconciling condition to prevent LastTransitionTime from resetting.
-			cond := obj.GetCondition(string(clusterv1.ReadyCondition))
-			cond.Status = metav1.ConditionUnknown
-			cond.Reason = ReadyConditionReasonReconciling
-			obj.SetCondition(*cond)
+			setReadyCondition(obj, metav1.ConditionUnknown, ReadyConditionReasonReconciling, err.Error())
 			logger.Info("re-queuing reconciliation")
 			return ctrl.Result{RequeueAfter: reconciler.WithJitter(c.rec.RequeueAfter())}, nil
 		}
@@ -390,12 +394,7 @@ func (c *controller[S, O]) handleApply(ctx context.Context, recScope S, obj O, l
 		return res, nil
 	}
 
-	obj.SetCondition(metav1.Condition{
-		Type:    string(clusterv1.ReadyCondition),
-		Status:  metav1.ConditionTrue,
-		Reason:  ReadyConditionReasonReconciled,
-		Message: fmt.Sprintf("%s is successfully reconciled", c.rec.Name()),
-	})
+	setReadyCondition(obj, metav1.ConditionTrue, ReadyConditionReasonReconciled, fmt.Sprintf("%s is successfully reconciled", c.rec.Name()))
 
 	return ctrl.Result{}, nil
 }

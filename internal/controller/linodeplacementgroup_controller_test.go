@@ -213,6 +213,12 @@ var _ = Describe("lifecycle", Ordered, Label("placementgroup", "lifecycle"), fun
 						Expect(err).To(HaveOccurred())
 						Expect(res.RequeueAfter).To(Equal(time.Duration(0)))
 						Expect(mck.Events()).To(ContainSubstring("Will not delete Placement Group"))
+						Expect(k8sClient.Get(ctx, objectKey, &linodePG)).To(Succeed())
+						cond := linodePG.GetCondition(string(clusterv1.ReadyCondition))
+						Expect(cond).NotTo(BeNil())
+						Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+						Expect(cond.Reason).To(Equal(clusterv1.NotDeletingReason))
+						Expect(cond.Message).To(ContainSubstring("2 node(s) still attached"))
 					})),
 				),
 			),

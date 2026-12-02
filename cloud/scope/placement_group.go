@@ -113,12 +113,23 @@ func NewPlacementGroupScope(ctx context.Context, linodeClientConfig ClientConfig
 		return nil, err
 	}
 
+	var action ActionType
+	switch {
+	case !params.LinodePlacementGroup.ObjectMeta.DeletionTimestamp.IsZero():
+		action = ActionTypeDelete
+	case params.LinodePlacementGroup.Spec.PGID != nil:
+		action = ActionTypeUpdate
+	default:
+		action = ActionTypeCreate
+	}
+
 	return &PlacementGroupScope{
 		Client:               params.Client,
 		LinodeClient:         linodeClient,
 		LinodePlacementGroup: params.LinodePlacementGroup,
 		PatchHelper:          helper,
 		Cluster:              params.Cluster,
+		ActionType:           action,
 	}, nil
 }
 

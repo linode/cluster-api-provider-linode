@@ -128,8 +128,6 @@ func (r *LinodeVPCReconciler) Apply(ctx context.Context, vpcScope *scope.VPCScop
 func (r *LinodeVPCReconciler) Delete(ctx context.Context, vpcScope *scope.VPCScope, logger logr.Logger) (ctrl.Result, error) {
 	vpcScope.LinodeVPC.Status.Ready = false
 
-	vpcScope.ActionType = scope.ActionTypeDelete
-
 	if vpcScope.LinodeVPC.Spec.Retain {
 		return r.handleRetainedVPC(ctx, logger, vpcScope)
 	}
@@ -214,7 +212,7 @@ func (r *LinodeVPCReconciler) handleRetainedSubnets(ctx context.Context, logger 
 					Reason:  clusterv1.NotDeletingReason,
 					Message: fmt.Sprintf("will not delete subnet %d with node(s) attached", subnet.SubnetID),
 				})
-				return fmt.Errorf("will not delete subnet %d with node(s) attached", subnet.SubnetID)
+				return fmt.Errorf("will not delete subnet %d with node(s) attached: %w", subnet.SubnetID, common.ErrStuckReconcile)
 			}
 		}
 
@@ -267,7 +265,7 @@ func (r *LinodeVPCReconciler) deleteVPCResources(ctx context.Context, logger log
 			Reason:  clusterv1.NotDeletingReason,
 			Message: "skipped due to node(s) attached",
 		})
-		return errors.New("will not delete VPC with node(s) attached")
+		return fmt.Errorf("will not delete VPC with node(s) attached: %w", common.ErrStuckReconcile)
 	}
 
 	if err := vpcScope.LinodeClient.DeleteVPC(ctx, *vpcScope.LinodeVPC.Spec.VPCID); err != nil {
