@@ -282,9 +282,15 @@ var _ = Describe("lifecycle", Ordered, Label("vpc", "lifecycle"), func() {
 					Path(Result("timeout error", func(ctx context.Context, mck Mock) {
 						reconciler.ReconcileTimeout = time.Nanosecond
 						res, err := controller.Reconcile(ctx, &linodeVPC)
-						Expect(err).To(HaveOccurred())
+						Expect(err).NotTo(HaveOccurred())
 						Expect(res.RequeueAfter).To(Equal(time.Duration(0)))
 						Expect(mck.Events()).To(ContainSubstring("will not delete VPC with node(s) attached"))
+						Expect(k8sClient.Get(ctx, objectKey, &linodeVPC)).To(Succeed())
+						cond := linodeVPC.GetCondition(string(clusterv1.ReadyCondition))
+						Expect(cond).NotTo(BeNil())
+						Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+						Expect(cond.Reason).To(Equal(clusterv1.NotDeletingReason))
+						Expect(cond.Message).To(Equal("skipped due to node(s) attached"))
 					})),
 				),
 			),
@@ -402,6 +408,7 @@ var _ = Describe("retained VPC", Label("vpc", "lifecycle"), func() {
 
 	var controller reconcile.ObjectReconciler[*infrav1alpha2.LinodeVPC]
 	var linodeVPC infrav1alpha2.LinodeVPC
+	var reconciler *LinodeVPCReconciler
 
 	suite.BeforeEach(func(ctx context.Context, mck Mock) {
 		linodeVPC = infrav1alpha2.LinodeVPC{
@@ -425,9 +432,10 @@ var _ = Describe("retained VPC", Label("vpc", "lifecycle"), func() {
 		// Add deletion timestamp to trigger reconcileDelete
 		Expect(k8sClient.Delete(ctx, &linodeVPC)).To(Succeed())
 
-		controller = common.NewControllerFor(&LinodeVPCReconciler{
+		reconciler = &LinodeVPCReconciler{
 			Recorder: mck.Recorder(),
-		}).
+		}
+		controller = common.NewControllerFor(reconciler).
 			WithClientForTest(k8sClient).
 			WithNewScopeForTest(vpcTestNewScopeFunc(mck.LinodeClient)).
 			WithLoggerForTest(mck.Logger())
@@ -445,6 +453,29 @@ var _ = Describe("retained VPC", Label("vpc", "lifecycle"), func() {
 
 	suite.Run(
 		OneOf(
+			Path(
+				Call("retained VPC has an attached node on an unretained subnet", func(ctx context.Context, mck Mock) {
+					linodeVPC.Spec.Retain = true
+					reconciler.ReconcileTimeout = time.Nanosecond
+					mck.LinodeClient.EXPECT().GetVPC(ctx, *linodeVPC.Spec.VPCID).Return(&linodego.VPC{
+						ID: *linodeVPC.Spec.VPCID,
+						Subnets: []linodego.VPCSubnet{
+							{ID: linodeVPC.Spec.Subnets[1].SubnetID, Linodes: []linodego.VPCSubnetLinode{{ID: 1}}},
+						},
+					}, nil)
+				}),
+				Result("blocked subnet deletion preserves the condition without requeue", func(ctx context.Context, mck Mock) {
+					res, err := controller.Reconcile(ctx, &linodeVPC)
+					Expect(err).NotTo(HaveOccurred())
+					Expect(res.RequeueAfter).To(BeZero())
+					Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(&linodeVPC), &linodeVPC)).To(Succeed())
+					cond := linodeVPC.GetCondition(string(clusterv1.ReadyCondition))
+					Expect(cond).NotTo(BeNil())
+					Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+					Expect(cond.Reason).To(Equal(clusterv1.NotDeletingReason))
+					Expect(cond.Message).To(Equal("will not delete subnet 2 with node(s) attached"))
+				}),
+			),
 			Path(
 				Call("retained VPC is not deleted", func(ctx context.Context, mck Mock) {
 					linodeVPC.Spec.Retain = true

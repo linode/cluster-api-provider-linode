@@ -106,6 +106,9 @@ func (r *LinodePlacementGroupReconciler) Apply(ctx context.Context, pgScope *sco
 	if pgScope.LinodePlacementGroup.Spec.PGID != nil {
 		// Update is essentially a no-op as everything is immutable, just set it to ready and move on
 		pgScope.LinodePlacementGroup.Status.Ready = true
+		pgScope.LinodePlacementGroup.Status.FailureReason = nil
+		pgScope.LinodePlacementGroup.Status.FailureMessage = nil
+
 		return ctrl.Result{}, nil
 	}
 

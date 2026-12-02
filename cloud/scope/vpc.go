@@ -67,17 +67,24 @@ func NewVPCScope(ctx context.Context, linodeClientConfig ClientConfig, params VP
 		return nil, err
 	}
 
-	params.LinodeVPC.Status.Ready = false
+	var action ActionType
+	switch {
+	case !params.LinodeVPC.ObjectMeta.DeletionTimestamp.IsZero():
+		action = ActionTypeDelete
+	case params.LinodeVPC.Spec.VPCID != nil:
+		action = ActionTypeUpdate
+	default:
+		action = ActionTypeCreate
+	}
 
-	vpcScope := &VPCScope{
+	return &VPCScope{
 		Client:       params.Client,
 		LinodeClient: linodeClient,
 		LinodeVPC:    params.LinodeVPC,
 		PatchHelper:  helper,
 		Cluster:      params.Cluster,
-	}
-
-	return vpcScope, nil
+		ActionType:   action,
+	}, nil
 }
 
 // PatchObject persists the machine configuration and status.

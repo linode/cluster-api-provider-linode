@@ -83,6 +83,7 @@ type controllerTestReconciler struct {
 	applyErr         error
 	deleteResult     ctrl.Result
 	deleteErr        error
+	deleteCondition  *metav1.Condition
 	newScopeCluster  *clusterv1.Cluster
 	failureErrors    []error
 	addWatchesCalled bool
@@ -105,6 +106,9 @@ func (r *controllerTestReconciler) Apply(context.Context, *controllerTestScope, 
 }
 func (r *controllerTestReconciler) Delete(context.Context, *controllerTestScope, logr.Logger) (ctrl.Result, error) {
 	r.scope.calls = append(r.scope.calls, "delete")
+	if r.deleteCondition != nil {
+		r.object.SetCondition(*r.deleteCondition)
+	}
 	return r.deleteResult, r.deleteErr
 }
 func (r *controllerTestReconciler) HandleFailureCondition(_ *controllerTestScope, err error) string {
@@ -154,8 +158,201 @@ func newDeletingControllerTestObject(deletionTime time.Time) *infrav1alpha2.Lino
 	return object
 }
 
+func TestSetReadyConditionTransitionTime(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name     string
+		initial  metav1.ConditionStatus
+		target   metav1.ConditionStatus
+		preserve bool
+	}{
+		{name: "new condition", target: metav1.ConditionUnknown},
+		{name: "same unknown status", initial: metav1.ConditionUnknown, target: metav1.ConditionUnknown, preserve: true},
+		{name: "same false status", initial: metav1.ConditionFalse, target: metav1.ConditionFalse, preserve: true},
+		{name: "same true status", initial: metav1.ConditionTrue, target: metav1.ConditionTrue, preserve: true},
+		{name: "false to unknown", initial: metav1.ConditionFalse, target: metav1.ConditionUnknown},
+		{name: "unknown to false", initial: metav1.ConditionUnknown, target: metav1.ConditionFalse},
+		{name: "true to unknown", initial: metav1.ConditionTrue, target: metav1.ConditionUnknown},
+		{name: "unknown to true", initial: metav1.ConditionUnknown, target: metav1.ConditionTrue},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			obj := newControllerTestObject()
+			previous := metav1.NewTime(time.Now().Add(-time.Hour))
+			if tc.initial != "" {
+				obj.SetCondition(metav1.Condition{
+					Type:               string(clusterv1.ReadyCondition),
+					Status:             tc.initial,
+					Reason:             "PreviousReason",
+					Message:            "previous message",
+					LastTransitionTime: previous,
+				})
+			}
+
+			setReadyCondition(obj, tc.target, "NewReason", "new message")
+
+			cond := obj.GetCondition(string(clusterv1.ReadyCondition))
+			require.Equal(t, tc.target, cond.Status)
+			require.Equal(t, "NewReason", cond.Reason)
+			require.Equal(t, "new message", cond.Message)
+			require.False(t, cond.LastTransitionTime.IsZero())
+			if tc.preserve {
+				require.Equal(t, previous, cond.LastTransitionTime)
+			} else {
+				require.NotEqual(t, previous, cond.LastTransitionTime)
+			}
+		})
+	}
+}
+
 func TestControllerReconcileApply(t *testing.T) {
 	t.Parallel()
+
+	t.Run("changed final status resets transition time", func(t *testing.T) {
+		for _, tc := range []struct {
+			name       string
+			initial    metav1.ConditionStatus
+			result     ctrl.Result
+			err        error
+			wantStatus metav1.ConditionStatus
+			wantReason string
+		}{
+			{name: "pending", initial: metav1.ConditionTrue, result: ctrl.Result{RequeueAfter: time.Second}, wantStatus: metav1.ConditionUnknown, wantReason: ReadyConditionReasonReconciling},
+			{name: "reconciled", initial: metav1.ConditionFalse, wantStatus: metav1.ConditionTrue, wantReason: ReadyConditionReasonReconciled},
+			{name: "stuck", initial: metav1.ConditionUnknown, err: ErrStuckReconcile, wantStatus: metav1.ConditionFalse, wantReason: ReadyConditionReasonStuck},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				object := newControllerTestObject()
+				previous := metav1.NewTime(time.Now().Add(-time.Hour))
+				object.SetCondition(metav1.Condition{
+					Type:               string(clusterv1.ReadyCondition),
+					Status:             tc.initial,
+					Reason:             "PreviousReason",
+					LastTransitionTime: previous,
+				})
+				rec, controller := newControllerTest(t, object, &controllerTestScope{})
+				rec.applyResult, rec.applyErr = tc.result, tc.err
+
+				_, err := controller.Reconcile(context.Background(), object)
+
+				require.NoError(t, err)
+				cond := object.GetCondition(string(clusterv1.ReadyCondition))
+				require.Equal(t, tc.wantStatus, cond.Status)
+				require.Equal(t, tc.wantReason, cond.Reason)
+				require.False(t, cond.LastTransitionTime.IsZero())
+				require.NotEqual(t, previous, cond.LastTransitionTime)
+			})
+		}
+	})
+
+	t.Run("unchanged final status preserves transition time", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			status metav1.ConditionStatus
+			err    error
+			reason string
+		}{
+			{name: "success", status: metav1.ConditionTrue, reason: ReadyConditionReasonReconciled},
+			{name: "failure", status: metav1.ConditionFalse, err: errors.New("apply failure"), reason: "TestFailure"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				object := newControllerTestObject()
+				previous := metav1.NewTime(time.Now().Add(-time.Hour))
+				object.SetCondition(metav1.Condition{
+					Type:               string(clusterv1.ReadyCondition),
+					Status:             tc.status,
+					Reason:             "PreviousReason",
+					LastTransitionTime: previous,
+				})
+				rec, controller := newControllerTest(t, object, &controllerTestScope{})
+				rec.applyErr = tc.err
+
+				_, err := controller.Reconcile(context.Background(), object)
+
+				if tc.err != nil {
+					require.ErrorIs(t, err, tc.err)
+				} else {
+					require.NoError(t, err)
+				}
+				cond := object.GetCondition(string(clusterv1.ReadyCondition))
+				require.Equal(t, tc.status, cond.Status)
+				require.Equal(t, tc.reason, cond.Reason)
+				require.Equal(t, previous, cond.LastTransitionTime)
+			})
+		}
+	})
+
+	t.Run("retryable error preserves unknown transition time and surfaces message", func(t *testing.T) {
+		t.Parallel()
+		object := newControllerTestObject()
+		previous := metav1.NewTime(time.Now().Add(-time.Minute))
+		object.SetCondition(metav1.Condition{
+			Type:               string(clusterv1.ReadyCondition),
+			Status:             metav1.ConditionUnknown,
+			Reason:             "PreviousReason",
+			LastTransitionTime: previous,
+		})
+		rec, controller := newControllerTest(t, object, &controllerTestScope{})
+		rec.timeout = time.Hour
+		rec.applyErr = http.ErrHandlerTimeout
+
+		for range 2 {
+			result, err := controller.Reconcile(context.Background(), object)
+
+			require.NoError(t, err)
+			require.GreaterOrEqual(t, result.RequeueAfter, rec.requeueAfter)
+			cond := object.GetCondition(string(clusterv1.ReadyCondition))
+			require.Equal(t, metav1.ConditionUnknown, cond.Status)
+			require.Equal(t, ReadyConditionReasonReconciling, cond.Reason)
+			require.Equal(t, rec.applyErr.Error(), cond.Message)
+			require.Equal(t, previous, cond.LastTransitionTime)
+		}
+		require.Equal(t, []error{rec.applyErr, rec.applyErr}, rec.failureErrors)
+	})
+
+	t.Run("stale retryable error is returned without resetting transition time", func(t *testing.T) {
+		t.Parallel()
+		object := newControllerTestObject()
+		previous := metav1.NewTime(time.Now().Add(-time.Hour))
+		object.SetCondition(metav1.Condition{
+			Type:               string(clusterv1.ReadyCondition),
+			Status:             metav1.ConditionUnknown,
+			Reason:             ReadyConditionReasonReconciling,
+			LastTransitionTime: previous,
+		})
+		rec, controller := newControllerTest(t, object, &controllerTestScope{})
+		rec.applyErr = http.ErrHandlerTimeout
+
+		result, err := controller.Reconcile(context.Background(), object)
+
+		require.ErrorIs(t, err, rec.applyErr)
+		require.Equal(t, ctrl.Result{}, result)
+		cond := object.GetCondition(string(clusterv1.ReadyCondition))
+		require.Equal(t, metav1.ConditionUnknown, cond.Status)
+		require.Equal(t, ReadyConditionReasonReconciling, cond.Reason)
+		require.Equal(t, rec.applyErr.Error(), cond.Message)
+		require.Equal(t, previous, cond.LastTransitionTime)
+		require.Equal(t, []error{rec.applyErr}, rec.failureErrors)
+	})
+
+	t.Run("stuck error takes priority over retryable error", func(t *testing.T) {
+		t.Parallel()
+		rec, controller := newControllerTest(t, newControllerTestObject(), &controllerTestScope{})
+		rec.applyErr = errors.Join(ErrStuckReconcile, http.ErrHandlerTimeout)
+
+		result, err := controller.Reconcile(context.Background(), rec.object)
+
+		require.NoError(t, err)
+		require.Equal(t, ctrl.Result{}, result)
+		cond := rec.object.GetCondition(string(clusterv1.ReadyCondition))
+		require.Equal(t, metav1.ConditionFalse, cond.Status)
+		require.Equal(t, ReadyConditionReasonStuck, cond.Reason)
+		require.Equal(t, rec.applyErr.Error(), cond.Message)
+		require.Equal(t, []error{rec.applyErr}, rec.failureErrors)
+	})
 
 	t.Run("success marks ready and closes scope", func(t *testing.T) {
 		t.Parallel()
@@ -336,6 +533,113 @@ func TestControllerReconcileEarlyFailuresAndPause(t *testing.T) {
 
 func TestControllerReconcileDelete(t *testing.T) {
 	t.Parallel()
+
+	t.Run("preserves condition set by a blocked delete", func(t *testing.T) {
+		for _, tc := range []struct {
+			name  string
+			err   error
+			stuck bool
+		}{
+			{name: "retryable by controller", err: errors.New("delete blocked")},
+			{name: "stuck", err: errors.Join(ErrStuckReconcile, errors.New("delete blocked")), stuck: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				object := newDeletingControllerTestObject(time.Now())
+				previous := metav1.NewTime(time.Now().Add(-time.Hour))
+				object.SetCondition(metav1.Condition{
+					Type:               string(clusterv1.ReadyCondition),
+					Status:             metav1.ConditionFalse,
+					Reason:             "PreviousReason",
+					LastTransitionTime: previous,
+				})
+				rec, controller := newControllerTest(t, object, &controllerTestScope{})
+				rec.deleteErr = tc.err
+				rec.deleteCondition = &metav1.Condition{
+					Type:    string(clusterv1.ReadyCondition),
+					Status:  metav1.ConditionFalse,
+					Reason:  clusterv1.NotDeletingReason,
+					Message: "detailed blocked deletion",
+				}
+
+				result, err := controller.Reconcile(context.Background(), object)
+
+				if tc.stuck {
+					require.NoError(t, err)
+				} else {
+					require.ErrorIs(t, err, tc.err)
+				}
+				require.Equal(t, ctrl.Result{}, result)
+				require.Equal(t, []error{tc.err}, rec.failureErrors)
+				cond := object.GetCondition(string(clusterv1.ReadyCondition))
+				require.Equal(t, metav1.ConditionFalse, cond.Status)
+				require.Equal(t, clusterv1.NotDeletingReason, cond.Reason)
+				require.Equal(t, "detailed blocked deletion", cond.Message)
+				require.Equal(t, previous, cond.LastTransitionTime)
+			})
+		}
+	})
+
+	t.Run("credential error replaces a previous blocked deletion condition", func(t *testing.T) {
+		t.Parallel()
+		object := newDeletingControllerTestObject(time.Now())
+		object.SetCondition(metav1.Condition{
+			Type:    string(clusterv1.ReadyCondition),
+			Status:  metav1.ConditionFalse,
+			Reason:  clusterv1.NotDeletingReason,
+			Message: "previous blocked deletion",
+		})
+		scope := &controllerTestScope{setCredentialRefTokenErr: errors.New("credential failure")}
+		_, controller := newControllerTest(t, object, scope)
+
+		_, err := controller.Reconcile(context.Background(), object)
+
+		require.ErrorIs(t, err, scope.setCredentialRefTokenErr)
+		cond := object.GetCondition(string(clusterv1.ReadyCondition))
+		require.Equal(t, "TestFailure", cond.Reason)
+		require.Equal(t, scope.setCredentialRefTokenErr.Error(), cond.Message)
+	})
+
+	t.Run("delete and delete failure preserve an existing false transition", func(t *testing.T) {
+		for _, failure := range []bool{false, true} {
+			name := "deleting"
+			if failure {
+				name = "delete failure"
+			}
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				object := newDeletingControllerTestObject(time.Now())
+				previous := metav1.NewTime(time.Now().Add(-time.Hour))
+				object.SetCondition(metav1.Condition{
+					Type:               string(clusterv1.ReadyCondition),
+					Status:             metav1.ConditionFalse,
+					Reason:             "PreviousReason",
+					LastTransitionTime: previous,
+				})
+				rec, controller := newControllerTest(t, object, &controllerTestScope{})
+				if failure {
+					rec.deleteErr = errors.New("delete failure")
+				}
+
+				_, err := controller.Reconcile(context.Background(), object)
+
+				if failure {
+					require.ErrorIs(t, err, rec.deleteErr)
+				} else {
+					require.NoError(t, err)
+				}
+				cond := object.GetCondition(string(clusterv1.ReadyCondition))
+				require.Equal(t, metav1.ConditionFalse, cond.Status)
+				require.Equal(t, previous, cond.LastTransitionTime)
+				if failure {
+					require.Equal(t, "TestFailure", cond.Reason)
+					require.Equal(t, rec.deleteErr.Error(), cond.Message)
+				} else {
+					require.Equal(t, "Deleting", cond.Reason)
+				}
+			})
+		}
+	})
 
 	t.Run("success removes credentials and resource finalizers", func(t *testing.T) {
 		t.Parallel()

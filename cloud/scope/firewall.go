@@ -65,12 +65,23 @@ func NewFirewallScope(ctx context.Context, linodeClientConfig ClientConfig, para
 		return nil, err
 	}
 
+	var action ActionType
+	switch {
+	case !params.LinodeFirewall.ObjectMeta.DeletionTimestamp.IsZero():
+		action = ActionTypeDelete
+	case params.LinodeFirewall.Spec.FirewallID != nil:
+		action = ActionTypeUpdate
+	default:
+		action = ActionTypeCreate
+	}
+
 	return &FirewallScope{
 		Client:         params.Client,
 		LinodeClient:   linodeClient,
 		LinodeFirewall: params.LinodeFirewall,
 		PatchHelper:    helper,
 		Cluster:        params.Cluster,
+		ActionType:     action,
 	}, nil
 }
 
