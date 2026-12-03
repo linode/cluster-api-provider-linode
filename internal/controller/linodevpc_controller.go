@@ -291,8 +291,10 @@ func (r *LinodeVPCReconciler) HandleFailureCondition(vpcScope *scope.VPCScope, e
 	// Render error into string template to retain formatting verbs and percent-encoded text
 	r.Recorder.Eventf(vpcScope.LinodeVPC, nil, corev1.EventTypeWarning, string(errType), "Reconcile", "%s", err.Error())
 
+	// Mark unready, but only expose failure reason and message if not retrying.
+	// The error is surfaced in the event recorder and the status conditions, not these top-level fields.
+	vpcScope.LinodeVPC.Status.Ready = false
 	if !util.IsRetryableError(err) {
-		vpcScope.LinodeVPC.Status.Ready = false
 		vpcScope.LinodeVPC.Status.FailureReason = &errType
 		vpcScope.LinodeVPC.Status.FailureMessage = new(err.Error())
 	}
