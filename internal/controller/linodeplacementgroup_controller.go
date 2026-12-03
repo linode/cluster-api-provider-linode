@@ -238,8 +238,10 @@ func (r *LinodePlacementGroupReconciler) HandleFailureCondition(pgScope *scope.P
 	// Render error into string template to retain formatting verbs and percent-encoded text
 	r.Recorder.Eventf(pgScope.LinodePlacementGroup, nil, corev1.EventTypeWarning, string(errType), "Reconcile", "%s", err.Error())
 
+	// Mark unready, but only expose failure reason and message if not retrying.
+	// The error is surfaced in the event recorder and the status conditions, not these top-level fields.
+	pgScope.LinodePlacementGroup.Status.Ready = false
 	if !util.IsRetryableError(err) {
-		pgScope.LinodePlacementGroup.Status.Ready = false
 		pgScope.LinodePlacementGroup.Status.FailureReason = &errType
 		pgScope.LinodePlacementGroup.Status.FailureMessage = new(err.Error())
 	}
