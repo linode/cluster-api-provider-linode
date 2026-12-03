@@ -69,7 +69,7 @@ func NewVPCScope(ctx context.Context, linodeClientConfig ClientConfig, params VP
 
 	var action ActionType
 	switch {
-	case !params.LinodeVPC.ObjectMeta.DeletionTimestamp.IsZero():
+	case !params.LinodeVPC.DeletionTimestamp.IsZero():
 		action = ActionTypeDelete
 	case params.LinodeVPC.Spec.VPCID != nil:
 		action = ActionTypeUpdate

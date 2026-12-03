@@ -115,7 +115,7 @@ func NewPlacementGroupScope(ctx context.Context, linodeClientConfig ClientConfig
 
 	var action ActionType
 	switch {
-	case !params.LinodePlacementGroup.ObjectMeta.DeletionTimestamp.IsZero():
+	case !params.LinodePlacementGroup.DeletionTimestamp.IsZero():
 		action = ActionTypeDelete
 	case params.LinodePlacementGroup.Spec.PGID != nil:
 		action = ActionTypeUpdate

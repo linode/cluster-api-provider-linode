@@ -67,7 +67,7 @@ func NewFirewallScope(ctx context.Context, linodeClientConfig ClientConfig, para
 
 	var action ActionType
 	switch {
-	case !params.LinodeFirewall.ObjectMeta.DeletionTimestamp.IsZero():
+	case !params.LinodeFirewall.DeletionTimestamp.IsZero():
 		action = ActionTypeDelete
 	case params.LinodeFirewall.Spec.FirewallID != nil:
 		action = ActionTypeUpdate
