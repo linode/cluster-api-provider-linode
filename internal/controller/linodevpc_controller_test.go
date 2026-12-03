@@ -282,7 +282,7 @@ var _ = Describe("lifecycle", Ordered, Label("vpc", "lifecycle"), func() {
 					Path(Result("timeout error", func(ctx context.Context, mck Mock) {
 						reconciler.ReconcileTimeout = time.Nanosecond
 						res, err := controller.Reconcile(ctx, &linodeVPC)
-						Expect(err).NotTo(HaveOccurred())
+						Expect(err).To(HaveOccurred())
 						Expect(res.RequeueAfter).To(Equal(time.Duration(0)))
 						Expect(mck.Events()).To(ContainSubstring("will not delete VPC with node(s) attached"))
 						Expect(k8sClient.Get(ctx, objectKey, &linodeVPC)).To(Succeed())
@@ -466,7 +466,7 @@ var _ = Describe("retained VPC", Label("vpc", "lifecycle"), func() {
 				}),
 				Result("blocked subnet deletion preserves the condition without requeue", func(ctx context.Context, mck Mock) {
 					res, err := controller.Reconcile(ctx, &linodeVPC)
-					Expect(err).NotTo(HaveOccurred())
+					Expect(err).To(HaveOccurred())
 					Expect(res.RequeueAfter).To(BeZero())
 					Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(&linodeVPC), &linodeVPC)).To(Succeed())
 					cond := linodeVPC.GetCondition(string(clusterv1.ReadyCondition))
