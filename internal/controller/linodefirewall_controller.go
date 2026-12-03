@@ -114,13 +114,6 @@ func (r *LinodeFirewallReconciler) NewScope(ctx context.Context, cl clients.K8sC
 }
 
 func (r *LinodeFirewallReconciler) Apply(ctx context.Context, fwScope *scope.FirewallScope, logger logr.Logger) (ctrl.Result, error) {
-	if fwScope.LinodeFirewall.Spec.FirewallID != nil {
-		logger = logger.WithValues("fwID", *fwScope.LinodeFirewall.Spec.FirewallID)
-		fwScope.ActionType = scope.ActionTypeUpdate
-	} else {
-		fwScope.ActionType = scope.ActionTypeCreate
-	}
-
 	err := reconcileFirewall(ctx, fwScope.Client, fwScope, logger)
 	if err != nil {
 		if errors.Is(err, errTooManyIPs) {
@@ -141,8 +134,6 @@ func (r *LinodeFirewallReconciler) Apply(ctx context.Context, fwScope *scope.Fir
 
 func (r *LinodeFirewallReconciler) Delete(ctx context.Context, fwScope *scope.FirewallScope, logger logr.Logger) (ctrl.Result, error) {
 	fwScope.LinodeFirewall.Status.Ready = false
-
-	fwScope.ActionType = scope.ActionTypeDelete
 
 	if fwScope.LinodeFirewall.Spec.FirewallID == nil {
 		logger.Info("Firewall ID is missing, nothing to do")

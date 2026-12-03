@@ -104,14 +104,6 @@ func (r *LinodeVPCReconciler) NewScope(ctx context.Context, cl clients.K8sClient
 }
 
 func (r *LinodeVPCReconciler) Apply(ctx context.Context, vpcScope *scope.VPCScope, logger logr.Logger) (ctrl.Result, error) {
-	if vpcScope.LinodeVPC.Spec.VPCID != nil {
-		logger.Info("updating vpc")
-		vpcScope.ActionType = scope.ActionTypeUpdate
-	} else {
-		logger.Info("creating vpc")
-		vpcScope.ActionType = scope.ActionTypeCreate
-	}
-
 	err := reconcileVPC(ctx, vpcScope, logger)
 	if err != nil {
 		logger.Error(err, "Failed to create/update VPC")

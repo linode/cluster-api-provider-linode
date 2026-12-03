@@ -112,8 +112,6 @@ func (r *LinodePlacementGroupReconciler) Apply(ctx context.Context, pgScope *sco
 		return ctrl.Result{}, nil
 	}
 
-	pgScope.ActionType = scope.ActionTypeCreate
-
 	err := r.reconcilePlacementGroup(ctx, pgScope, logger)
 	if err != nil {
 		logger.Error(err, "Failed to create/update PlacementGroup")
@@ -129,8 +127,6 @@ func (r *LinodePlacementGroupReconciler) Apply(ctx context.Context, pgScope *sco
 
 func (r *LinodePlacementGroupReconciler) Delete(ctx context.Context, pgScope *scope.PlacementGroupScope, logger logr.Logger) (ctrl.Result, error) {
 	pgScope.LinodePlacementGroup.Status.Ready = false
-
-	pgScope.ActionType = scope.ActionTypeDelete
 
 	res, err := r.deletePlacementGroup(ctx, logger, pgScope)
 	if err != nil {
