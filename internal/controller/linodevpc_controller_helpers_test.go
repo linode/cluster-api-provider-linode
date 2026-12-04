@@ -5,7 +5,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/linode/linodego/v2"
+	"github.com/linode/linodego/v3"
 	"go.uber.org/mock/gomock"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"

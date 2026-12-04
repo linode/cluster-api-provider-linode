@@ -11,7 +11,7 @@ import (
 
 	_sourceClients "github.com/linode/cluster-api-provider-linode/clients"
 	"github.com/linode/cluster-api-provider-linode/observability/tracing"
-	"github.com/linode/linodego/v2"
+	"github.com/linode/linodego/v3"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 )
