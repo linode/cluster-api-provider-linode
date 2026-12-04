@@ -17,7 +17,7 @@ import (
 	dns "github.com/akamai/AkamaiOPEN-edgegrid-golang/v12/pkg/dns"
 	v4 "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	s3 "github.com/aws/aws-sdk-go-v2/service/s3"
-	linodego "github.com/linode/linodego/v2"
+	linodego "github.com/linode/linodego/v3"
 	gomock "go.uber.org/mock/gomock"
 	meta "k8s.io/apimachinery/pkg/api/meta"
 	runtime "k8s.io/apimachinery/pkg/runtime"

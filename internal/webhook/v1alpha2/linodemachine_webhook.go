@@ -21,7 +21,7 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/linode/linodego/v2"
+	"github.com/linode/linodego/v3"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/runtime/schema"

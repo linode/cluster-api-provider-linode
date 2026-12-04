@@ -27,7 +27,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/linode/linodego/v2"
+	"github.com/linode/linodego/v3"
 	"go4.org/netipx"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"

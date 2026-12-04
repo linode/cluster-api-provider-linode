@@ -20,7 +20,7 @@ import (
 	"context"
 	"slices"
 
-	"github.com/linode/linodego/v2"
+	"github.com/linode/linodego/v3"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/validation/field"
