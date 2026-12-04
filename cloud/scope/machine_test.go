@@ -464,6 +464,9 @@ func TestMachineRemoveCredentialsRefFinalizer(t *testing.T) {
 			"Success - finalizer should be added to the Linode Machine credentials Secret",
 			fields{
 				LinodeMachine: &infrav1alpha2.LinodeMachine{
+					ObjectMeta: metav1.ObjectMeta{
+						Name: "test-machine",
+					},
 					Spec: infrav1alpha2.LinodeMachineSpec{
 						CredentialsRef: &corev1.SecretReference{
 							Name:      "example",
