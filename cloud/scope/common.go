@@ -145,6 +145,42 @@ func CreateLinodeClient(config ClientConfig, opts ...Option) (clients.LinodeClie
 	), nil
 }
 
+// ConfigureLinodeClient applies Secret credentials to a reconcile-local or admission-local client.
+func ConfigureLinodeClient(linodeClient clients.LinodeClient, data secretcredentials.CredentialData) error {
+	linodeClient.SetToken(data.Token)
+	if data.URL != "" {
+		if strings.TrimSpace(data.Token) == "" {
+			return errors.New("failed to configure linodeClient with apiurl: token cannot be empty")
+		}
+		if _, err := linodeClient.UseURL(data.URL); err != nil {
+			return fmt.Errorf("failed to configure linodeClient with apiurl: %w", err)
+		}
+	}
+	return nil
+}
+
+// ConfigureLinodeDNSClient applies DNS credentials to a reconcile-local client.
+func ConfigureLinodeDNSClient(linodeClient clients.LinodeClient, data secretcredentials.CredentialData) error {
+	dnsURL := data.DNSURL
+	if dnsURL == "" {
+		dnsURL = data.URL
+	}
+	dnsToken := data.DNSToken
+	if dnsToken == "" {
+		dnsToken = data.Token
+	}
+	if dnsURL != "" && strings.TrimSpace(dnsToken) == "" {
+		return errors.New("failed to configure linode DNS Client with dnsurl: token cannot be empty")
+	}
+	linodeClient.SetToken(dnsToken)
+	if dnsURL != "" {
+		if _, err := linodeClient.UseURL(dnsURL); err != nil {
+			return fmt.Errorf("failed to configure linode DNS Client with dnsurl: %w", err)
+		}
+	}
+	return nil
+}
+
 // S3ClientBuilder constructs S3 clients from an Object Store credentials secret.
 // CreateS3Clients is the production implementation; tests substitute a fake.
 type S3ClientBuilder func(context.Context, *corev1.Secret) (clients.S3Client, clients.S3PresignClient, error)

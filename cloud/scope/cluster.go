@@ -145,12 +145,12 @@ func (s *ClusterScope) SetCredentialRefTokenForLinodeClients(ctx context.Context
 		if err != nil {
 			return fmt.Errorf("credentials from secret ref: %w", err)
 		}
-		s.LinodeClient = s.LinodeClient.SetToken(data.Token)
-		dnsToken := data.DNSToken
-		if dnsToken == "" {
-			dnsToken = data.Token
+		if err := ConfigureLinodeClient(s.LinodeClient, data); err != nil {
+			return err
 		}
-		s.LinodeDomainsClient = s.LinodeDomainsClient.SetToken(dnsToken)
+		if err := ConfigureLinodeDNSClient(s.LinodeDomainsClient, data); err != nil {
+			return err
+		}
 		return nil
 	}
 	return nil

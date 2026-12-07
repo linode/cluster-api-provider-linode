@@ -140,8 +140,7 @@ func (s *PlacementGroupScope) SetCredentialRefTokenForLinodeClients(ctx context.
 		if err != nil {
 			return fmt.Errorf("credentials from secret ref: %w", err)
 		}
-		s.LinodeClient = s.LinodeClient.SetToken(data.Token)
-		return nil
+		return ConfigureLinodeClient(s.LinodeClient, data)
 	}
 	return nil
 }

@@ -186,7 +186,9 @@ func (s *MachineScope) SetCredentialRefTokenForLinodeClients(ctx context.Context
 	if err != nil {
 		return fmt.Errorf("credentials from secret ref: %w", err)
 	}
-	s.LinodeClient = s.LinodeClient.SetToken(data.Token)
+	if err := ConfigureLinodeClient(s.LinodeClient, data); err != nil {
+		return err
+	}
 	s.TokenHash = GetHash(data.Token)
 	return nil
 }

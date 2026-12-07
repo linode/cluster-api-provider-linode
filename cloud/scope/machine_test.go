@@ -543,6 +543,31 @@ func TestMachineRemoveCredentialsRefFinalizer(t *testing.T) {
 	}
 }
 
+func TestMachineUsesEmptySecretTokenHashWithoutURL(t *testing.T) {
+	t.Parallel()
+
+	ctrl := gomock.NewController(t)
+	k8sClient := mock.NewMockK8sClient(ctrl)
+	linodeClient := mock.NewMockLinodeClient(ctrl)
+	key := client.ObjectKey{Name: "credentials", Namespace: "test"}
+	k8sClient.EXPECT().Get(gomock.Any(), key, gomock.Any()).
+		SetArg(2, corev1.Secret{Data: map[string][]byte{"apiToken": {}}}).Return(nil)
+	linodeClient.EXPECT().SetToken("")
+
+	machineScope := &MachineScope{
+		Client:       k8sClient,
+		LinodeClient: linodeClient,
+		TokenHash:    GetHash("controller-token"),
+		LinodeMachine: &infrav1alpha2.LinodeMachine{
+			Spec: infrav1alpha2.LinodeMachineSpec{
+				CredentialsRef: &corev1.SecretReference{Name: key.Name, Namespace: key.Namespace},
+			},
+		},
+	}
+	require.NoError(t, machineScope.SetCredentialRefTokenForLinodeClients(t.Context()))
+	assert.Equal(t, GetHash(""), machineScope.TokenHash)
+}
+
 func TestMachineSetCredentialRefTokenForLinodeClients(t *testing.T) {
 	t.Parallel()
 	type fields struct {

@@ -23,6 +23,7 @@ type LinodeClient interface {
 	LinodePlacementGroupClient
 	LinodeFirewallClient
 	LinodeTokenClient
+	LinodeURLClient
 	LinodeInterfacesClient
 
 	OnAfterResponse(m func(response *http.Response) error)
@@ -153,4 +154,8 @@ type S3PresignClient interface {
 
 type LinodeTokenClient interface {
 	SetToken(token string) *linodego.Client
+}
+
+type LinodeURLClient interface {
+	UseURL(apiURL string) (*linodego.Client, error)
 }
