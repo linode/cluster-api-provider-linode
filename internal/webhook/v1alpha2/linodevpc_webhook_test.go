@@ -27,11 +27,14 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	infrav1alpha2 "github.com/linode/cluster-api-provider-linode/api/v1alpha2"
+	"github.com/linode/cluster-api-provider-linode/internal/credentials"
 	"github.com/linode/cluster-api-provider-linode/mock"
 
 	. "github.com/linode/cluster-api-provider-linode/mock/mocktest"
@@ -486,13 +489,32 @@ func TestValidateCreateLinodeVPC(t *testing.T) {
 						}).AnyTimes()
 				}),
 				Result("valid", func(ctx context.Context, mck Mock) {
-					str, err := getCredentialDataFromRef(ctx, mockK8sClient, *credentialsRefVPC.Spec.CredentialsRef, vpc.GetNamespace())
+					data, err := credentials.APICredentialFromSecretRef(ctx, mockK8sClient, *credentialsRefVPC.Spec.CredentialsRef, vpc.GetNamespace())
 					require.NoError(t, err)
-					assert.Equal(t, []byte("token"), str)
+					assert.Equal(t, "token", data.Token)
 				}),
 			),
 		),
 	)
+}
+
+func TestValidateCreateLinodeVPCWithMissingCredentialsSecret(t *testing.T) {
+	t.Parallel()
+	k8s := mock.NewMockK8sClient(gomock.NewController(t))
+	key := client.ObjectKey{Name: "credentials", Namespace: "example"}
+	k8s.EXPECT().Get(gomock.Any(), key, gomock.Any()).
+		Return(apierrors.NewNotFound(schema.GroupResource{Resource: "secrets"}, key.Name))
+	vpc := &infrav1alpha2.LinodeVPC{
+		ObjectMeta: metav1.ObjectMeta{Name: "example-vpc", Namespace: key.Namespace},
+		Spec: infrav1alpha2.LinodeVPCSpec{
+			Region:         "unused-test-region",
+			CredentialsRef: &corev1.SecretReference{Name: key.Name},
+		},
+	}
+
+	validator := &linodeVPCValidator{Client: k8s}
+	_, err := validator.ValidateCreate(t.Context(), vpc)
+	require.NoError(t, err)
 }
 
 func TestValidateLinodeVPCUpdate(t *testing.T) {

@@ -32,6 +32,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	infrav1alpha2 "github.com/linode/cluster-api-provider-linode/api/v1alpha2"
+	"github.com/linode/cluster-api-provider-linode/internal/credentials"
 	"github.com/linode/cluster-api-provider-linode/mock"
 
 	. "github.com/linode/cluster-api-provider-linode/mock/mocktest"
@@ -246,9 +247,9 @@ func TestValidateLinodeClusterCreate(t *testing.T) {
 						}).AnyTimes()
 				}),
 				Result("valid", func(ctx context.Context, mck Mock) {
-					str, err := getCredentialDataFromRef(ctx, mockK8sClient, *credentialsRefCluster.Spec.CredentialsRef, cluster.GetNamespace())
+					data, err := credentials.APICredentialFromSecretRef(ctx, mockK8sClient, *credentialsRefCluster.Spec.CredentialsRef, cluster.GetNamespace())
 					require.NoError(t, err)
-					assert.Equal(t, []byte("token"), str)
+					assert.Equal(t, "token", data.Token)
 				}),
 			),
 		),
@@ -346,9 +347,9 @@ func TestValidateLinodeClusterUpdate(t *testing.T) {
 						}).AnyTimes()
 				}),
 				Result("valid", func(ctx context.Context, mck Mock) {
-					str, err := getCredentialDataFromRef(ctx, mockK8sClient, *credentialsRefCluster.Spec.CredentialsRef, cluster.GetNamespace())
+					data, err := credentials.APICredentialFromSecretRef(ctx, mockK8sClient, *credentialsRefCluster.Spec.CredentialsRef, cluster.GetNamespace())
 					require.NoError(t, err)
-					assert.Equal(t, []byte("token"), str)
+					assert.Equal(t, "token", data.Token)
 				}),
 			),
 		),
