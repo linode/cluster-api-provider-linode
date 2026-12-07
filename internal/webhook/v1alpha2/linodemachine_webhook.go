@@ -64,7 +64,7 @@ func (r *linodeMachineValidator) ValidateCreate(ctx context.Context, machine *in
 	}
 
 	skipAPIValidation, linodeClient, err := setupClientWithCredentials(ctx, r.Client, spec.CredentialsRef,
-		machine.Name, machine.GetNamespace(), linodemachinelog)
+		machine.Name, machine.GetNamespace(), linodemachinelog, useAPIURLFromEndpoint)
 	if err != nil {
 		return admission.Warnings{}, err
 	}

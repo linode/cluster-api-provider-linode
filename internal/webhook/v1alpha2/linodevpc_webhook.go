@@ -93,7 +93,7 @@ func (r *linodeVPCValidator) ValidateCreate(ctx context.Context, vpc *infrav1alp
 	}
 
 	skipAPIValidation, linodeClient, err := setupClientWithCredentials(ctx, r.Client, spec.CredentialsRef,
-		vpc.Name, vpc.GetNamespace(), linodevpclog)
+		vpc.Name, vpc.GetNamespace(), linodevpclog, useAPIURLFromEndpoint)
 	if err != nil {
 		return admission.Warnings{}, err
 	}

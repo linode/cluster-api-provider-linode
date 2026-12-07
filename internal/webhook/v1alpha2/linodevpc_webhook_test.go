@@ -19,6 +19,9 @@ package v1alpha2
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"testing"
 
@@ -496,6 +499,50 @@ func TestValidateCreateLinodeVPC(t *testing.T) {
 			),
 		),
 	)
+}
+
+func TestValidateCreateLinodeVPCUsesSecretEndpoint(t *testing.T) {
+	t.Setenv("LINODE_URL", "http://127.0.0.1:1")
+	t.Setenv("LINODE_TOKEN", "controller-token")
+	tests := []struct {
+		name     string
+		token    string
+		wantAuth string
+	}{
+		{name: "Secret token", token: "secret-token", wantAuth: "Bearer secret-token"},
+		{name: "empty Secret token does not use environment token", wantAuth: "Bearer"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, "/v4beta/regions/us-ord", r.URL.Path)
+				assert.Equal(t, tt.wantAuth, r.Header.Get("Authorization"))
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = fmt.Fprintf(w, `{"id":"us-ord","capabilities":[%q]}`, linodego.CapabilityVPCs)
+			}))
+			t.Cleanup(server.Close)
+
+			k8s := mock.NewMockK8sClient(gomock.NewController(t))
+			key := client.ObjectKey{Name: "credentials", Namespace: "example"}
+			k8s.EXPECT().Get(gomock.Any(), key, gomock.Any()).SetArg(2, corev1.Secret{Data: map[string][]byte{
+				"apiToken": []byte(tt.token),
+				"apiurl":   []byte(server.URL + "/v4beta"),
+			}}).Return(nil)
+			vpc := &infrav1alpha2.LinodeVPC{
+				Name:      "example-vpc",
+				Namespace: key.Namespace,
+				Spec: infrav1alpha2.LinodeVPCSpec{
+					Region:         "us-ord",
+					CredentialsRef: &corev1.SecretReference{Name: key.Name},
+				},
+			}
+
+			validator := &linodeVPCValidator{Client: k8s}
+			_, err := validator.ValidateCreate(t.Context(), vpc)
+			require.NoError(t, err)
+		})
+	}
 }
 
 func TestValidateCreateLinodeVPCWithMissingCredentialsSecret(t *testing.T) {

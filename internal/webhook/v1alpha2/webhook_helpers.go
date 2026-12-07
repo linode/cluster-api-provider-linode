@@ -36,6 +36,8 @@ import (
 )
 
 const (
+	useAPIURLFromEndpoint = true
+
 	// defaultClientTimeout is the default timeout for a client Linode API call
 	defaultClientTimeout = time.Second * 10
 	// minLabelLength is the minimum length for a Linode resource label
@@ -78,12 +80,12 @@ func validateLinodeType(ctx context.Context, linodegoclient clients.LinodeClient
 	return plan, nil
 }
 
-// setupClientWithCredentials configures a Linode client with credentials the LINODE_TOKEN env variable or
-// a secret reference if it is provided
+// setupClientWithCredentials configures a Linode client with the LINODE_TOKEN env variable or
+// a Secret reference. Object Storage admission keeps the controller endpoint.
 // Returns (skipAPIValidation, client) - skipAPIValidation will be true if credentials cannot be found
 // and API validation should be skipped
 func setupClientWithCredentials(ctx context.Context, crClient clients.K8sClient, credRef *corev1.SecretReference,
-	resourceName, namespace string, logger logr.Logger) (bool, clients.LinodeClient, error) {
+	resourceName, namespace string, logger logr.Logger, useSecretEndpoint bool) (bool, clients.LinodeClient, error) {
 	newClient, err := linodego.NewClient(&http.Client{Timeout: defaultClientTimeout})
 	if err != nil {
 		logger.Error(err, "failed to create linode client")
@@ -101,8 +103,13 @@ func setupClientWithCredentials(ctx context.Context, crClient clients.K8sClient,
 	}
 
 	if err == nil {
-		logger.Info("creating a verified linode client for create request", "name", resourceName)
+		if useSecretEndpoint && data.URL != "" {
+			if _, err := linodeClient.UseURL(data.URL); err != nil {
+				return false, nil, fmt.Errorf("configure apiurl: %w", err)
+			}
+		}
 		linodeClient.SetToken(data.Token)
+		logger.Info("creating a verified linode client for create request", "name", resourceName)
 		return false, linodeClient, nil
 	}
 

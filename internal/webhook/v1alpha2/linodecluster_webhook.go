@@ -102,7 +102,7 @@ func (r *linodeClusterValidator) validate(ctx context.Context, cluster *infrav1a
 	}
 
 	skipAPIValidation, linodeClient, err := setupClientWithCredentials(ctx, r.Client, cluster.Spec.CredentialsRef,
-		cluster.Name, cluster.GetNamespace(), linodeclusterlog)
+		cluster.Name, cluster.GetNamespace(), linodeclusterlog, useAPIURLFromEndpoint)
 	if err != nil {
 		return admission.Warnings{}, err
 	}

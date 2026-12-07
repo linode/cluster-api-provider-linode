@@ -67,7 +67,7 @@ func (v *LinodePlacementGroupCustomValidator) ValidateCreate(ctx context.Context
 	}
 
 	skipAPIValidation, linodeClient, err := setupClientWithCredentials(ctx, v.Client, pg.Spec.CredentialsRef,
-		pg.Name, pg.GetNamespace(), linodeplacementgrouplog)
+		pg.Name, pg.GetNamespace(), linodeplacementgrouplog, useAPIURLFromEndpoint)
 	if err != nil {
 		return admission.Warnings{}, err
 	}

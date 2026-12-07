@@ -61,7 +61,7 @@ func (v *LinodeObjectStorageBucketCustomValidator) ValidateCreate(ctx context.Co
 	}
 
 	skipAPIValidation, linodeClient, err := setupClientWithCredentials(ctx, v.Client, bucket.Spec.CredentialsRef,
-		bucket.Name, bucket.GetNamespace(), linodemachinelog)
+		bucket.Name, bucket.GetNamespace(), linodemachinelog, !useAPIURLFromEndpoint)
 	if err != nil {
 		return admission.Warnings{}, err
 	}

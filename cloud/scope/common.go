@@ -118,6 +118,17 @@ func CreateLinodeClient(config ClientConfig, opts ...Option) (clients.LinodeClie
 	), nil
 }
 
+// ConfigureResourceClient applies Secret credentials to a reconcile-local or admission-local client.
+func ConfigureResourceClient(linodeClient clients.LinodeClient, data secretcredentials.CredentialData) error {
+	if data.URL != "" {
+		if _, err := linodeClient.UseURL(data.URL); err != nil {
+			return fmt.Errorf("configure apiurl: %w", err)
+		}
+	}
+	linodeClient.SetToken(data.Token)
+	return nil
+}
+
 // S3ClientBuilder constructs S3 clients from an Object Store credentials secret.
 // CreateS3Clients is the production implementation; tests substitute a fake.
 type S3ClientBuilder func(context.Context, *corev1.Secret) (clients.S3Client, clients.S3PresignClient, error)

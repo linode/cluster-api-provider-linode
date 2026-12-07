@@ -127,8 +127,7 @@ func (s *VPCScope) SetCredentialRefTokenForLinodeClients(ctx context.Context) er
 		if err != nil {
 			return fmt.Errorf("credentials from secret ref: %w", err)
 		}
-		s.LinodeClient = s.LinodeClient.SetToken(data.Token)
-		return nil
+		return ConfigureResourceClient(s.LinodeClient, data)
 	}
 	return nil
 }
