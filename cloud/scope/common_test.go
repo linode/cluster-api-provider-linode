@@ -15,6 +15,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	infrav1alpha2 "github.com/linode/cluster-api-provider-linode/api/v1alpha2"
+	"github.com/linode/cluster-api-provider-linode/internal/credentials"
 	"github.com/linode/cluster-api-provider-linode/mock"
 )
 
@@ -81,7 +82,7 @@ func TestGetCredentialDataFromRef(t *testing.T) {
 	tests := []struct {
 		name          string
 		args          args
-		expectedByte  []byte
+		expectedData  credentials.CredentialData
 		expectedError string
 	}{
 		{
@@ -99,6 +100,7 @@ func TestGetCredentialDataFromRef(t *testing.T) {
 					cred := corev1.Secret{
 						Data: map[string][]byte{
 							"apiToken": []byte("example"),
+							"dnsToken": []byte("example-dns"),
 						},
 					}
 					*obj = cred
@@ -106,7 +108,7 @@ func TestGetCredentialDataFromRef(t *testing.T) {
 					return nil
 				},
 			},
-			expectedByte:  []byte("example"),
+			expectedData:  credentials.CredentialData{Token: "example", DNSToken: "example-dns"},
 			expectedError: "",
 		},
 		{
@@ -131,7 +133,7 @@ func TestGetCredentialDataFromRef(t *testing.T) {
 					return nil
 				},
 			},
-			expectedByte:  []byte("example"),
+			expectedData:  credentials.CredentialData{Token: "example"},
 			expectedError: "",
 		},
 		{
@@ -149,7 +151,6 @@ func TestGetCredentialDataFromRef(t *testing.T) {
 					return errors.New("Could not find the secret")
 				},
 			},
-			expectedByte:  []byte(nil),
 			expectedError: "get credentials secret test/example: Could not find the secret",
 		},
 		{
@@ -167,7 +168,6 @@ func TestGetCredentialDataFromRef(t *testing.T) {
 					return nil
 				},
 			},
-			expectedByte:  []byte(nil),
 			expectedError: "no apiToken key in credentials secret test/example",
 		},
 	}
@@ -184,16 +184,17 @@ func TestGetCredentialDataFromRef(t *testing.T) {
 			mockClient := mock.NewMockK8sClient(ctrl)
 
 			// Setup Expected behaviour
-			mockClient.EXPECT().Get(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(testCase.args.funcBehavior)
+			key := client.ObjectKey{Name: testCase.args.expectedCredentialsRef.Name, Namespace: testCase.args.expectedCredentialsRef.Namespace}
+			mockClient.EXPECT().Get(gomock.Any(), key, gomock.Any()).DoAndReturn(testCase.args.funcBehavior)
 
-			// Call getCredentialDataFromRef using the mock client
-			got, err := getCredentialDataFromRef(t.Context(), mockClient, testCase.args.providedCredentialsRef, "default", "apiToken")
+			got, err := credentials.APICredentialFromSecretRef(t.Context(), mockClient, testCase.args.providedCredentialsRef, "default")
 
 			// Check that the function returned the expected result
 			if testCase.expectedError != "" {
 				assert.EqualError(t, err, testCase.expectedError)
 			} else {
-				assert.Equal(t, testCase.expectedByte, got)
+				assert.NoError(t, err)
+				assert.Equal(t, testCase.expectedData, got)
 			}
 		})
 	}
