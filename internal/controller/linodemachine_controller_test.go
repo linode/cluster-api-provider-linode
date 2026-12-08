@@ -49,6 +49,7 @@ import (
 	"github.com/linode/cluster-api-provider-linode/mock"
 	"github.com/linode/cluster-api-provider-linode/util"
 	rutil "github.com/linode/cluster-api-provider-linode/util/reconciler"
+	"github.com/linode/cluster-api-provider-linode/util/reconciler/common"
 
 	. "github.com/linode/cluster-api-provider-linode/mock/mocktest"
 	. "github.com/onsi/ginkgo/v2"
@@ -3096,7 +3097,6 @@ var _ = Describe("machine in PlacementGroup", Label("machine", "placementGroup")
 	var machine clusterv1.Machine
 	var linodeMachine infrav1alpha2.LinodeMachine
 	var secret corev1.Secret
-	var lpgReconciler *LinodePlacementGroupReconciler
 	var linodePlacementGroup infrav1alpha2.LinodePlacementGroup
 	var linodeFirewall infrav1alpha2.LinodeFirewall
 
@@ -3204,11 +3204,6 @@ var _ = Describe("machine in PlacementGroup", Label("machine", "placementGroup")
 			},
 		}
 
-		lpgReconciler = &LinodePlacementGroupReconciler{
-			Recorder: recorder,
-			Client:   k8sClient,
-		}
-
 		mockCtrl = gomock.NewController(GinkgoT())
 		testLogs = &bytes.Buffer{}
 		logger = zap.New(
@@ -3229,17 +3224,13 @@ var _ = Describe("machine in PlacementGroup", Label("machine", "placementGroup")
 
 	It("creates an instance in a PlacementGroup with a firewall", func(ctx SpecContext) {
 		mockLinodeClient := mock.NewMockLinodeClient(mockCtrl)
-		helper, err := patch.NewHelper(&linodePlacementGroup, k8sClient)
+
+		lpgController := common.NewControllerFor(&LinodePlacementGroupReconciler{
+			Recorder: recorder,
+		}).WithClientForTest(k8sClient).WithNewScopeForTest(pgTestNewScopeFunc(mockLinodeClient))
+		_, err = lpgController.Reconcile(ctx, &linodePlacementGroup)
 		Expect(err).NotTo(HaveOccurred())
 
-		_, err = lpgReconciler.reconcile(ctx, logger, &scope.PlacementGroupScope{
-			PatchHelper:          helper,
-			Client:               k8sClient,
-			LinodeClient:         mockLinodeClient,
-			LinodePlacementGroup: &linodePlacementGroup,
-		})
-
-		Expect(err).NotTo(HaveOccurred())
 		mScope := scope.MachineScope{
 			Client:        k8sClient,
 			LinodeClient:  mockLinodeClient,

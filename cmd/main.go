@@ -335,8 +335,7 @@ func setupControllers(mgr manager.Manager, flags flagVars, linodeClientConfig, d
 	}
 
 	// LinodePlacementGroup Controller
-	if err := (&controller.LinodePlacementGroupReconciler{
-		Client:             mgr.GetClient(),
+	if err := common.NewControllerFor(&controller.LinodePlacementGroupReconciler{
 		Recorder:           mgr.GetEventRecorder("LinodePlacementGroupReconciler"),
 		WatchFilterValue:   flags.clusterWatchFilter,
 		LinodeClientConfig: linodeClientConfig,
