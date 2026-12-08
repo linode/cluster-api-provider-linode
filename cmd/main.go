@@ -312,8 +312,7 @@ func setupControllers(mgr manager.Manager, flags flagVars, linodeClientConfig, d
 	}
 
 	// LinodeVPC Controller
-	if err := (&controller.LinodeVPCReconciler{
-		Client:             mgr.GetClient(),
+	if err := common.NewControllerFor(&controller.LinodeVPCReconciler{
 		Recorder:           mgr.GetEventRecorder("LinodeVPCReconciler"),
 		LinodeClientConfig: linodeClientConfig,
 		WatchFilterValue:   flags.clusterWatchFilter,
