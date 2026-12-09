@@ -43,11 +43,14 @@ const (
 	// maxLabelLength is the maximum length for a Linode resource label
 	maxLabelLength    = 32
 	labelLengthDetail = "must be between 3 and 32 characters"
+	// maxLinodeMachineLabelLength is the maximum length for a Linode instance label
+	maxLinodeMachineLabelLength    = 64
+	linodeMachineLabelLengthDetail = "must be between 3 and 64 characters"
 )
 
-func validateLabelLength(label string, path *field.Path) *field.Error {
-	if len(label) < minLabelLength || len(label) > maxLabelLength {
-		return field.Invalid(path, label, labelLengthDetail)
+func validateLabelLength(label string, maxLength int, path *field.Path) *field.Error {
+	if len(label) < minLabelLength || len(label) > maxLength {
+		return field.Invalid(path, label, fmt.Sprintf("must be between %d and %d characters", minLabelLength, maxLength))
 	}
 
 	return nil

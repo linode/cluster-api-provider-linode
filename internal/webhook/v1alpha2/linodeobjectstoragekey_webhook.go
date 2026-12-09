@@ -56,7 +56,7 @@ func (v *LinodeObjectStorageKeyCustomValidator) ValidateCreate(_ context.Context
 	linodeobjectstoragekeylog.Info("Validation for LinodeObjectStorageKey upon creation", "name", key.GetName())
 
 	var errs field.ErrorList
-	if err := validateLabelLength(key.GetName(), field.NewPath("metadata").Child("name")); err != nil {
+	if err := validateLabelLength(key.GetName(), maxLabelLength, field.NewPath("metadata").Child("name")); err != nil {
 		errs = append(errs, err)
 	}
 	if err := v.validateLinodeObjectStorageKey(key); err != nil {

@@ -86,7 +86,7 @@ func (r *linodeVPCValidator) ValidateCreate(ctx context.Context, vpc *infrav1alp
 	linodevpclog.Info("validate create", "name", vpc.Name)
 
 	// Reject invalid names before building a client or making any Linode API calls.
-	if err := validateLabelLength(vpc.GetName(), field.NewPath("metadata").Child("name")); err != nil {
+	if err := validateLabelLength(vpc.GetName(), maxLabelLength, field.NewPath("metadata").Child("name")); err != nil {
 		return nil, apierrors.NewInvalid(
 			schema.GroupKind{Group: infrav1alpha2.GroupVersion.Group, Kind: "LinodeVPC"},
 			vpc.Name, field.ErrorList{err})

@@ -54,7 +54,7 @@ type LinodeObjectStorageBucketCustomValidator struct {
 func (v *LinodeObjectStorageBucketCustomValidator) ValidateCreate(ctx context.Context, bucket *infrav1alpha2.LinodeObjectStorageBucket) (admission.Warnings, error) {
 	linodeobjectstoragebucketlog.Info("validate create", "name", bucket.Name)
 	// Reject invalid names before building a client or making any Linode API calls.
-	if err := validateLabelLength(bucket.GetName(), field.NewPath("metadata").Child("name")); err != nil {
+	if err := validateLabelLength(bucket.GetName(), maxLabelLength, field.NewPath("metadata").Child("name")); err != nil {
 		return nil, apierrors.NewInvalid(
 			schema.GroupKind{Group: infrav1alpha2.GroupVersion.Group, Kind: "LinodeObjectStorageBucket"},
 			bucket.Name, field.ErrorList{err})

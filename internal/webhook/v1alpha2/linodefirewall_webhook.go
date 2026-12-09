@@ -56,7 +56,7 @@ func (v *LinodeFirewallCustomValidator) ValidateCreate(_ context.Context, linode
 	linodefirewalllog.Info("Validation for LinodeFirewall upon creation", "name", linodefirewall.GetName())
 
 	var errs field.ErrorList
-	if err := validateLabelLength(linodefirewall.GetName(), field.NewPath("metadata").Child("name")); err != nil {
+	if err := validateLabelLength(linodefirewall.GetName(), maxLabelLength, field.NewPath("metadata").Child("name")); err != nil {
 		errs = append(errs, err)
 	}
 
