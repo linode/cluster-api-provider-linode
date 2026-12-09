@@ -3255,7 +3255,6 @@ var _ = Describe("machine in PlacementGroup", Label("machine", "placementGroup")
 var _ = Describe("machine in VPC", Label("machine", "VPC"), Ordered, func() {
 	var machine clusterv1.Machine
 	var secret corev1.Secret
-	var lvpcReconciler *LinodeVPCReconciler
 	var linodeVPC infrav1alpha2.LinodeVPC
 
 	var mockCtrl *gomock.Controller
@@ -3336,11 +3335,6 @@ var _ = Describe("machine in VPC", Label("machine", "VPC"), Ordered, func() {
 		}
 		Expect(k8sClient.Create(ctx, &linodeVPC)).To(Succeed())
 
-		lvpcReconciler = &LinodeVPCReconciler{
-			Recorder: recorder,
-			Client:   k8sClient,
-		}
-
 		mockCtrl = gomock.NewController(GinkgoT())
 		testLogs = &bytes.Buffer{}
 		logger = zap.New(
@@ -3395,16 +3389,11 @@ var _ = Describe("machine in VPC", Label("machine", "VPC"), Ordered, func() {
 				Label: "test",
 				IPv4:  "10.0.0.0/24",
 			}}}, nil)
-		helper, err := patch.NewHelper(&linodeVPC, k8sClient)
-		Expect(err).NotTo(HaveOccurred())
 
-		_, err = lvpcReconciler.reconcile(ctx, logger, &scope.VPCScope{
-			PatchHelper:  helper,
-			Client:       k8sClient,
-			LinodeClient: mockLinodeClient,
-			LinodeVPC:    &linodeVPC,
-		})
-
+		lvpcController := common.NewControllerFor(&LinodeVPCReconciler{
+			Recorder: recorder,
+		}).WithClientForTest(k8sClient).WithNewScopeForTest(vpcTestNewScopeFunc(mockLinodeClient))
+		_, err := lvpcController.Reconcile(ctx, &linodeVPC)
 		Expect(err).NotTo(HaveOccurred())
 
 		mScope := scope.MachineScope{
@@ -3469,16 +3458,11 @@ var _ = Describe("machine in VPC", Label("machine", "VPC"), Ordered, func() {
 				Label: "test",
 				IPv4:  "10.0.0.0/24",
 			}}}, nil)
-		helper, err := patch.NewHelper(&linodeVPC, k8sClient)
-		Expect(err).NotTo(HaveOccurred())
 
-		_, err = lvpcReconciler.reconcile(ctx, logger, &scope.VPCScope{
-			PatchHelper:  helper,
-			Client:       k8sClient,
-			LinodeClient: mockLinodeClient,
-			LinodeVPC:    &linodeVPC,
-		})
-
+		lvpcController := common.NewControllerFor(&LinodeVPCReconciler{
+			Recorder: recorder,
+		}).WithClientForTest(k8sClient).WithNewScopeForTest(vpcTestNewScopeFunc(mockLinodeClient))
+		_, err = lvpcController.Reconcile(ctx, &linodeVPC)
 		Expect(err).NotTo(HaveOccurred())
 
 		mScope := scope.MachineScope{
@@ -3545,16 +3529,11 @@ var _ = Describe("machine in VPC", Label("machine", "VPC"), Ordered, func() {
 					IPv4:  "10.0.0.0/24",
 				},
 			}}, nil)
-		helper, err := patch.NewHelper(&linodeVPC, k8sClient)
-		Expect(err).NotTo(HaveOccurred())
 
-		_, err = lvpcReconciler.reconcile(ctx, logger, &scope.VPCScope{
-			PatchHelper:  helper,
-			Client:       k8sClient,
-			LinodeClient: mockLinodeClient,
-			LinodeVPC:    &linodeVPC,
-		})
-
+		lvpcController := common.NewControllerFor(&LinodeVPCReconciler{
+			Recorder: recorder,
+		}).WithClientForTest(k8sClient).WithNewScopeForTest(vpcTestNewScopeFunc(mockLinodeClient))
+		_, err := lvpcController.Reconcile(ctx, &linodeVPC)
 		Expect(err).NotTo(HaveOccurred())
 
 		mScope := scope.MachineScope{
@@ -3590,7 +3569,6 @@ var _ = Describe("machine in VPC", Label("machine", "VPC"), Ordered, func() {
 var _ = Describe("machine in VPC with new network interfaces", Label("machine", "newNetworkInterfaces", "VPC"), Ordered, func() {
 	var machine clusterv1.Machine
 	var secret corev1.Secret
-	var lvpcReconciler *LinodeVPCReconciler
 	var linodeVPC infrav1alpha2.LinodeVPC
 
 	var mockCtrl *gomock.Controller
@@ -3671,11 +3649,6 @@ var _ = Describe("machine in VPC with new network interfaces", Label("machine", 
 		}
 		Expect(k8sClient.Create(ctx, &linodeVPC)).To(Succeed())
 
-		lvpcReconciler = &LinodeVPCReconciler{
-			Recorder: recorder,
-			Client:   k8sClient,
-		}
-
 		mockCtrl = gomock.NewController(GinkgoT())
 		testLogs = &bytes.Buffer{}
 		logger = zap.New(
@@ -3725,16 +3698,11 @@ var _ = Describe("machine in VPC with new network interfaces", Label("machine", 
 				Label: "test",
 				IPv4:  "10.0.0.0/24",
 			}}}, nil)
-		helper, err := patch.NewHelper(&linodeVPC, k8sClient)
-		Expect(err).NotTo(HaveOccurred())
 
-		_, err = lvpcReconciler.reconcile(ctx, logger, &scope.VPCScope{
-			PatchHelper:  helper,
-			Client:       k8sClient,
-			LinodeClient: mockLinodeClient,
-			LinodeVPC:    &linodeVPC,
-		})
-
+		lvpcController := common.NewControllerFor(&LinodeVPCReconciler{
+			Recorder: recorder,
+		}).WithClientForTest(k8sClient).WithNewScopeForTest(vpcTestNewScopeFunc(mockLinodeClient))
+		_, err := lvpcController.Reconcile(ctx, &linodeVPC)
 		Expect(err).NotTo(HaveOccurred())
 
 		mScope := scope.MachineScope{
@@ -3794,16 +3762,11 @@ var _ = Describe("machine in VPC with new network interfaces", Label("machine", 
 				Label: "test",
 				IPv4:  "10.0.0.0/24",
 			}}}, nil)
-		helper, err := patch.NewHelper(&linodeVPC, k8sClient)
-		Expect(err).NotTo(HaveOccurred())
 
-		_, err = lvpcReconciler.reconcile(ctx, logger, &scope.VPCScope{
-			PatchHelper:  helper,
-			Client:       k8sClient,
-			LinodeClient: mockLinodeClient,
-			LinodeVPC:    &linodeVPC,
-		})
-
+		lvpcController := common.NewControllerFor(&LinodeVPCReconciler{
+			Recorder: recorder,
+		}).WithClientForTest(k8sClient).WithNewScopeForTest(vpcTestNewScopeFunc(mockLinodeClient))
+		_, err := lvpcController.Reconcile(ctx, &linodeVPC)
 		Expect(err).NotTo(HaveOccurred())
 
 		mScope := scope.MachineScope{
@@ -3869,16 +3832,11 @@ var _ = Describe("machine in VPC with new network interfaces", Label("machine", 
 					IPv4:  "10.0.0.0/24",
 				},
 			}}, nil)
-		helper, err := patch.NewHelper(&linodeVPC, k8sClient)
-		Expect(err).NotTo(HaveOccurred())
 
-		_, err = lvpcReconciler.reconcile(ctx, logger, &scope.VPCScope{
-			PatchHelper:  helper,
-			Client:       k8sClient,
-			LinodeClient: mockLinodeClient,
-			LinodeVPC:    &linodeVPC,
-		})
-
+		lvpcController := common.NewControllerFor(&LinodeVPCReconciler{
+			Recorder: recorder,
+		}).WithClientForTest(k8sClient).WithNewScopeForTest(vpcTestNewScopeFunc(mockLinodeClient))
+		_, err := lvpcController.Reconcile(ctx, &linodeVPC)
 		Expect(err).NotTo(HaveOccurred())
 
 		mScope := scope.MachineScope{
