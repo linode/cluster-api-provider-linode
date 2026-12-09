@@ -36,6 +36,8 @@ type PlacementGroupScope struct {
 	LinodeClient         clients.LinodeClient
 	LinodePlacementGroup *infrav1alpha2.LinodePlacementGroup
 	Cluster              *clusterv1.Cluster
+
+	ActionType
 }
 
 // PlacementGroupScopeParams defines the input parameters used to create a new Scope.
@@ -73,6 +75,12 @@ func (s *PlacementGroupScope) AddFinalizer(ctx context.Context) error {
 	return nil
 }
 
+// RemoveFinalizer removes the finalizer if present.
+func (s *PlacementGroupScope) RemoveFinalizer() {
+	controllerutil.RemoveFinalizer(s.LinodePlacementGroup, infrav1alpha2.PlacementGroupFinalizer)
+	controllerutil.RemoveFinalizer(s.LinodePlacementGroup, infrav1alpha2.GroupVersion.String())
+}
+
 func (s *PlacementGroupScope) AddCredentialsRefFinalizer(ctx context.Context) error {
 	if s.LinodePlacementGroup.Spec.CredentialsRef == nil {
 		return nil
@@ -95,20 +103,24 @@ func (s *PlacementGroupScope) RemoveCredentialsRefFinalizer(ctx context.Context)
 
 // NewPlacementGroupScope creates a new Scope from the supplied parameters.
 // This is meant to be called for each reconcile iteration.
-//
-//nolint:dupl // This is pretty much the same as VPC, maybe a candidate to use generics later.
 func NewPlacementGroupScope(ctx context.Context, linodeClientConfig ClientConfig, params PlacementGroupScopeParams) (*PlacementGroupScope, error) {
 	if err := validatePlacementGroupScope(params); err != nil {
 		return nil, err
 	}
-	linodeClient, err := CreateLinodeClient(linodeClientConfig, WithRetryCount(0))
+
+	linodeClient, helper, err := initScopeClients(linodeClientConfig, params.LinodePlacementGroup, params.Client)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create linode client: %w", err)
+		return nil, err
 	}
 
-	helper, err := patch.NewHelper(params.LinodePlacementGroup, params.Client)
-	if err != nil {
-		return nil, fmt.Errorf("failed to init patch helper: %w", err)
+	var action ActionType
+	switch {
+	case !params.LinodePlacementGroup.DeletionTimestamp.IsZero():
+		action = ActionTypeDelete
+	case params.LinodePlacementGroup.Spec.PGID != nil:
+		action = ActionTypeUpdate
+	default:
+		action = ActionTypeCreate
 	}
 
 	return &PlacementGroupScope{
@@ -117,6 +129,7 @@ func NewPlacementGroupScope(ctx context.Context, linodeClientConfig ClientConfig
 		LinodePlacementGroup: params.LinodePlacementGroup,
 		PatchHelper:          helper,
 		Cluster:              params.Cluster,
+		ActionType:           action,
 	}, nil
 }
 
@@ -131,4 +144,12 @@ func (s *PlacementGroupScope) SetCredentialRefTokenForLinodeClients(ctx context.
 		return nil
 	}
 	return nil
+}
+
+func (s *PlacementGroupScope) ResourceCreated() bool {
+	return s.LinodePlacementGroup.Spec.PGID != nil
+}
+
+func (s *PlacementGroupScope) Action() ActionType {
+	return s.ActionType
 }
