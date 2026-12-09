@@ -181,6 +181,11 @@ chown -R root:root /opt/cni
 curl -L "https://github.com/kubernetes-sigs/cri-tools/releases/download/v${VERSION}.0/crictl-v${VERSION}.0-linux-amd64.tar.gz" | tar -C /usr/local/bin -xz
 
 # install kubeadm,kubelet,kubectl
+if ! mkdir -p /etc/kubernetes/manifests ; then
+    echo "Error: Failed to create directory /etc/kubernetes/manifests" >&2
+    exit 1
+fi
+
 cd /usr/local/bin
 curl -L --remote-name-all "https://dl.k8s.io/release/v${PATCH_VERSION}/bin/linux/amd64/{kubeadm,kubelet}"
 curl -LO "https://dl.k8s.io/release/v${VERSION}.0/bin/linux/amd64/kubectl"
