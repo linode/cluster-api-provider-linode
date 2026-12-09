@@ -57,7 +57,7 @@ func (r *linodeMachineValidator) ValidateCreate(ctx context.Context, machine *in
 
 	// Reject invalid names before building a client or making any Linode API calls,
 	// so a bad naming template can't cause a retry storm against the API.
-	if err := validateLabelLength(machine.GetName(), maxLinodeMachineLabelLength, field.NewPath("metadata").Child("name")); err != nil {
+	if err := validateLabelLength(machine.GetName(), minLabelLength, maxLinodeMachineLabelLength, field.NewPath("metadata").Child("name")); err != nil {
 		return nil, apierrors.NewInvalid(
 			schema.GroupKind{Group: infrav1alpha2.GroupVersion.Group, Kind: "LinodeMachine"},
 			machine.Name, field.ErrorList{err})

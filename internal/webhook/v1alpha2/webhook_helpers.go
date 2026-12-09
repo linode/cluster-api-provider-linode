@@ -41,16 +41,26 @@ const (
 	// minLabelLength is the minimum length for a Linode resource label
 	minLabelLength = 3
 	// maxLabelLength is the maximum length for a Linode resource label
-	maxLabelLength    = 32
-	labelLengthDetail = "must be between 3 and 32 characters"
+	maxLabelLength = 32
 	// maxLinodeMachineLabelLength is the maximum length for a Linode instance label
-	maxLinodeMachineLabelLength    = 64
-	linodeMachineLabelLengthDetail = "must be between 3 and 64 characters"
+	maxLinodeMachineLabelLength = 64
+	// minLinodeVPCLabelLength is the minimum length for a Linode VPC label
+	minLinodeVPCLabelLength = 1
+	// maxLinodeVPCLabelLength is the maximum length for a Linode VPC label
+	maxLinodeVPCLabelLength = 64
+	// minLinodePlacementGroupLabelLength is the minimum length for a Linode placement group label
+	minLinodePlacementGroupLabelLength = 1
+	// maxLinodePlacementGroupLabelLength is the maximum length for a Linode placement group label
+	maxLinodePlacementGroupLabelLength = 64
+	// maxLinodeObjectStorageBucketLabelLength is the maximum length for a Linode Object Storage bucket label
+	maxLinodeObjectStorageBucketLabelLength = 63
+	// labelLengthDetailFormat is the error detail template shared by every resource's label length check
+	labelLengthDetailFormat = "must be between %d and %d characters"
 )
 
-func validateLabelLength(label string, maxLength int, path *field.Path) *field.Error {
-	if len(label) < minLabelLength || len(label) > maxLength {
-		return field.Invalid(path, label, fmt.Sprintf("must be between %d and %d characters", minLabelLength, maxLength))
+func validateLabelLength(label string, minLength, maxLength int, path *field.Path) *field.Error {
+	if len(label) < minLength || len(label) > maxLength {
+		return field.Invalid(path, label, fmt.Sprintf(labelLengthDetailFormat, minLength, maxLength))
 	}
 
 	return nil

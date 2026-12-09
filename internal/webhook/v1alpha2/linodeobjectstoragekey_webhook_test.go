@@ -19,6 +19,7 @@ package v1alpha2
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -66,7 +67,7 @@ func TestValidateLinodeObjectStorageKeyCreate(t *testing.T) {
 				}),
 				Result("error", func(ctx context.Context, mck Mock) {
 					_, err := validator.ValidateCreate(ctx, &lfwLongName)
-					assert.ErrorContains(t, err, labelLengthDetail)
+					assert.ErrorContains(t, err, fmt.Sprintf(labelLengthDetailFormat, minLabelLength, maxLabelLength))
 				}),
 			),
 		),

@@ -95,7 +95,7 @@ func (r *linodeClusterValidator) ValidateDelete(_ context.Context, cluster *infr
 
 func (r *linodeClusterValidator) validate(ctx context.Context, cluster *infrav1alpha2.LinodeCluster) (admission.Warnings, error) {
 	// Reject invalid names before building a client or making any Linode API calls.
-	if err := validateLabelLength(cluster.GetName(), maxLabelLength, field.NewPath("metadata").Child("name")); err != nil {
+	if err := validateLabelLength(cluster.GetName(), minLabelLength, maxLabelLength, field.NewPath("metadata").Child("name")); err != nil {
 		return nil, apierrors.NewInvalid(
 			schema.GroupKind{Group: infrav1alpha2.GroupVersion.Group, Kind: "LinodeCluster"},
 			cluster.Name, field.ErrorList{err})

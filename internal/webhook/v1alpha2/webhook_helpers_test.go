@@ -17,6 +17,7 @@ limitations under the License.
 package v1alpha2
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -33,21 +34,81 @@ func TestValidateLabelLength(t *testing.T) {
 
 	t.Run("default max length rejects a name that exceeds it", func(t *testing.T) {
 		t.Parallel()
-		err := validateLabelLength(midLengthName, maxLabelLength, path)
+		err := validateLabelLength(midLengthName, minLabelLength, maxLabelLength, path)
 		assert.NotNil(t, err)
-		assert.ErrorContains(t, err, labelLengthDetail)
+		assert.ErrorContains(t, err, fmt.Sprintf(labelLengthDetailFormat, minLabelLength, maxLabelLength))
 	})
 
 	t.Run("linode machine max length accepts the same name", func(t *testing.T) {
 		t.Parallel()
-		err := validateLabelLength(midLengthName, maxLinodeMachineLabelLength, path)
+		err := validateLabelLength(midLengthName, minLabelLength, maxLinodeMachineLabelLength, path)
 		assert.Nil(t, err)
 	})
 
 	t.Run("linode machine max length rejects a name that exceeds it", func(t *testing.T) {
 		t.Parallel()
-		err := validateLabelLength(strings.Repeat("a", 65), maxLinodeMachineLabelLength, path)
+		err := validateLabelLength(strings.Repeat("a", 65), minLabelLength, maxLinodeMachineLabelLength, path)
 		assert.NotNil(t, err)
-		assert.ErrorContains(t, err, linodeMachineLabelLengthDetail)
+		assert.ErrorContains(t, err, fmt.Sprintf(labelLengthDetailFormat, minLabelLength, maxLinodeMachineLabelLength))
+	})
+
+	t.Run("default min length rejects a name shorter than it", func(t *testing.T) {
+		t.Parallel()
+		err := validateLabelLength("ab", minLabelLength, maxLabelLength, path)
+		assert.NotNil(t, err)
+		assert.ErrorContains(t, err, fmt.Sprintf(labelLengthDetailFormat, minLabelLength, maxLabelLength))
+	})
+
+	t.Run("linode vpc min length accepts a single character name", func(t *testing.T) {
+		t.Parallel()
+		err := validateLabelLength("a", minLinodeVPCLabelLength, maxLinodeVPCLabelLength, path)
+		assert.Nil(t, err)
+	})
+
+	t.Run("linode vpc min length rejects an empty name", func(t *testing.T) {
+		t.Parallel()
+		err := validateLabelLength("", minLinodeVPCLabelLength, maxLinodeVPCLabelLength, path)
+		assert.NotNil(t, err)
+		assert.ErrorContains(t, err, fmt.Sprintf(labelLengthDetailFormat, minLinodeVPCLabelLength, maxLinodeVPCLabelLength))
+	})
+
+	t.Run("linode vpc max length rejects a name that exceeds it", func(t *testing.T) {
+		t.Parallel()
+		err := validateLabelLength(strings.Repeat("a", 65), minLinodeVPCLabelLength, maxLinodeVPCLabelLength, path)
+		assert.NotNil(t, err)
+		assert.ErrorContains(t, err, fmt.Sprintf(labelLengthDetailFormat, minLinodeVPCLabelLength, maxLinodeVPCLabelLength))
+	})
+
+	t.Run("linode placement group min length accepts a single character name", func(t *testing.T) {
+		t.Parallel()
+		err := validateLabelLength("a", minLinodePlacementGroupLabelLength, maxLinodePlacementGroupLabelLength, path)
+		assert.Nil(t, err)
+	})
+
+	t.Run("linode placement group min length rejects an empty name", func(t *testing.T) {
+		t.Parallel()
+		err := validateLabelLength("", minLinodePlacementGroupLabelLength, maxLinodePlacementGroupLabelLength, path)
+		assert.NotNil(t, err)
+		assert.ErrorContains(t, err, fmt.Sprintf(labelLengthDetailFormat, minLinodePlacementGroupLabelLength, maxLinodePlacementGroupLabelLength))
+	})
+
+	t.Run("linode placement group max length rejects a name that exceeds it", func(t *testing.T) {
+		t.Parallel()
+		err := validateLabelLength(strings.Repeat("a", 65), minLinodePlacementGroupLabelLength, maxLinodePlacementGroupLabelLength, path)
+		assert.NotNil(t, err)
+		assert.ErrorContains(t, err, fmt.Sprintf(labelLengthDetailFormat, minLinodePlacementGroupLabelLength, maxLinodePlacementGroupLabelLength))
+	})
+
+	t.Run("linode object storage bucket max length accepts a name within it", func(t *testing.T) {
+		t.Parallel()
+		err := validateLabelLength(midLengthName, minLabelLength, maxLinodeObjectStorageBucketLabelLength, path)
+		assert.Nil(t, err)
+	})
+
+	t.Run("linode object storage bucket max length rejects a name that exceeds it", func(t *testing.T) {
+		t.Parallel()
+		err := validateLabelLength(strings.Repeat("a", 64), minLabelLength, maxLinodeObjectStorageBucketLabelLength, path)
+		assert.NotNil(t, err)
+		assert.ErrorContains(t, err, fmt.Sprintf(labelLengthDetailFormat, minLabelLength, maxLinodeObjectStorageBucketLabelLength))
 	})
 }

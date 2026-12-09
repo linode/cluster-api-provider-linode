@@ -19,6 +19,7 @@ package v1alpha2
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 
@@ -462,7 +463,7 @@ func TestValidateCreateLinodeVPC(t *testing.T) {
 				}),
 				Result("error", func(ctx context.Context, mck Mock) {
 					_, err := validator.ValidateCreate(ctx, &vpcLongName)
-					assert.ErrorContains(t, err, labelLengthDetail)
+					assert.ErrorContains(t, err, fmt.Sprintf(labelLengthDetailFormat, minLinodeVPCLabelLength, maxLinodeVPCLabelLength))
 				}),
 			),
 		),

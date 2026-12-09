@@ -222,7 +222,7 @@ func TestValidateLinodeClusterCreate(t *testing.T) {
 				}),
 				Result("error", func(ctx context.Context, mck Mock) {
 					_, err := validator.ValidateCreate(ctx, &clusterLongName)
-					assert.ErrorContains(t, err, labelLengthDetail)
+					assert.ErrorContains(t, err, fmt.Sprintf(labelLengthDetailFormat, minLabelLength, maxLabelLength))
 				}),
 			),
 		),
@@ -322,7 +322,7 @@ func TestValidateLinodeClusterUpdate(t *testing.T) {
 				}),
 				Result("error", func(ctx context.Context, mck Mock) {
 					_, err := validator.ValidateCreate(ctx, &clusterLongName)
-					assert.ErrorContains(t, err, labelLengthDetail)
+					assert.ErrorContains(t, err, fmt.Sprintf(labelLengthDetailFormat, minLabelLength, maxLabelLength))
 				}),
 			),
 		),

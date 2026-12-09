@@ -60,7 +60,7 @@ func (v *LinodePlacementGroupCustomValidator) ValidateCreate(ctx context.Context
 	linodeplacementgrouplog.Info("Validation for LinodePlacementGroup upon creation", "name", pg.GetName())
 
 	// Reject invalid names before building a client or making any Linode API calls.
-	if err := validateLabelLength(pg.GetName(), maxLabelLength, field.NewPath("metadata").Child("name")); err != nil {
+	if err := validateLabelLength(pg.GetName(), minLinodePlacementGroupLabelLength, maxLinodePlacementGroupLabelLength, field.NewPath("metadata").Child("name")); err != nil {
 		return nil, apierrors.NewInvalid(
 			schema.GroupKind{Group: infrav1alpha2.GroupVersion.Group, Kind: "LinodePlacementGroup"},
 			pg.Name, field.ErrorList{err})
