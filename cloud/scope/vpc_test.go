@@ -19,19 +19,140 @@ package scope
 import (
 	"context"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	infrav1alpha2 "github.com/linode/cluster-api-provider-linode/api/v1alpha2"
 	"github.com/linode/cluster-api-provider-linode/mock"
 )
+
+func TestVPCResourceClientRouting(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		data    func(string) map[string][]byte
+		want    string
+		wantErr string
+	}{
+		{
+			name: "no reference",
+			want: "default:manager-token",
+		},
+		{
+			name:    "missing Secret",
+			data:    func(string) map[string][]byte { return nil },
+			wantErr: "get credentials secret project/credentials",
+		},
+		{
+			name: "empty URL",
+			data: func(string) map[string][]byte {
+				return map[string][]byte{"apiToken": []byte("secret-token"), "apiurl": []byte("")}
+			},
+			want: "default:secret-token",
+		},
+		{
+			name: "empty token and URL clears controller token",
+			data: func(string) map[string][]byte {
+				return map[string][]byte{"apiToken": []byte(""), "apiurl": []byte("")}
+			},
+			want: "default:Bearer",
+		},
+		{
+			name: "custom URL and token",
+			data: func(url string) map[string][]byte {
+				return map[string][]byte{"apiToken": []byte("secret-token"), "apiurl": []byte(url + "/v4beta")}
+			},
+			want: "selected:secret-token",
+		},
+		{
+			name: "invalid URL",
+			data: func(string) map[string][]byte {
+				return map[string][]byte{"apiToken": []byte("secret-token"), "apiurl": []byte("relative")}
+			},
+			wantErr: "configure apiurl",
+		},
+		{
+			name: "whitespace-only URL is invalid",
+			data: func(string) map[string][]byte {
+				return map[string][]byte{"apiToken": []byte("secret-token"), "apiurl": []byte(" ")}
+			},
+			wantErr: "configure apiurl",
+		},
+		{
+			name: "URL override clears controller token when token is empty",
+			data: func(url string) map[string][]byte {
+				return map[string][]byte{"apiToken": []byte(""), "apiurl": []byte(url + "/v4beta")}
+			},
+			want: "selected:Bearer",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			requests := make(chan string, 2)
+			newServer := func(backend, path string) *httptest.Server {
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					assert.Equal(t, path, r.URL.Path)
+					requests <- backend + ":" + strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = fmt.Fprint(w, `{"data":[],"page":1,"pages":1,"results":0}`)
+				}))
+				t.Cleanup(server.Close)
+				return server
+			}
+			defaultAPI := newServer("default", "/v4/vpcs")
+			selectedAPI := newServer("selected", "/v4beta/vpcs")
+			vpc := &infrav1alpha2.LinodeVPC{Namespace: "project"}
+			k8s := mock.NewMockK8sClient(gomock.NewController(t))
+			scheme := runtime.NewScheme()
+			require.NoError(t, infrav1alpha2.AddToScheme(scheme))
+			k8s.EXPECT().Scheme().Return(scheme)
+			if tt.data != nil {
+				vpc.Spec.CredentialsRef = &corev1.SecretReference{Name: "credentials"}
+				key := types.NamespacedName{Namespace: "project", Name: "credentials"}
+				if data := tt.data(selectedAPI.URL); data != nil {
+					k8s.EXPECT().Get(gomock.Any(), key, gomock.Any()).SetArg(2, corev1.Secret{Data: data}).Return(nil)
+				} else {
+					k8s.EXPECT().Get(gomock.Any(), key, gomock.Any()).
+						Return(apierrors.NewNotFound(schema.GroupResource{Resource: "secrets"}, key.Name))
+				}
+			}
+			s, err := NewVPCScope(t.Context(), ClientConfig{Token: "manager-token", BaseUrl: defaultAPI.URL + "/v4"}, VPCScopeParams{
+				Client: k8s, LinodeVPC: vpc,
+			})
+			require.NoError(t, err)
+			err = s.SetCredentialRefTokenForLinodeClients(t.Context())
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			_, err = s.LinodeClient.ListVPCs(t.Context(), nil)
+			require.NoError(t, err)
+			select {
+			case request := <-requests:
+				assert.Equal(t, tt.want, request)
+			default:
+				t.Fatal("no API request received")
+			}
+		})
+	}
+}
 
 func TestValidateVPCScopeParams(t *testing.T) {
 	t.Parallel()

@@ -27,6 +27,7 @@ import (
 
 	infrav1alpha2 "github.com/linode/cluster-api-provider-linode/api/v1alpha2"
 	"github.com/linode/cluster-api-provider-linode/clients"
+	"github.com/linode/cluster-api-provider-linode/internal/credentials"
 )
 
 // ClusterScopeParams defines the input parameters used to create a new Scope.
@@ -140,16 +141,18 @@ func (s *ClusterScope) RemoveCredentialsRefFinalizer(ctx context.Context) error 
 
 func (s *ClusterScope) SetCredentialRefTokenForLinodeClients(ctx context.Context) error {
 	if s.LinodeCluster.Spec.CredentialsRef != nil {
-		apiToken, err := getCredentialDataFromRef(ctx, s.Client, *s.LinodeCluster.Spec.CredentialsRef, s.LinodeCluster.GetNamespace(), "apiToken")
+		data, err := credentials.APICredentialFromSecretRef(ctx, s.Client, *s.LinodeCluster.Spec.CredentialsRef, s.LinodeCluster.GetNamespace())
 		if err != nil {
 			return fmt.Errorf("credentials from secret ref: %w", err)
 		}
-		s.LinodeClient = s.LinodeClient.SetToken(string(apiToken))
-		dnsToken, err := getCredentialDataFromRef(ctx, s.Client, *s.LinodeCluster.Spec.CredentialsRef, s.LinodeCluster.GetNamespace(), "dnsToken")
-		if err != nil || len(dnsToken) == 0 {
-			dnsToken = apiToken
+		if err := ConfigureResourceClient(s.LinodeClient, data); err != nil {
+			return err
 		}
-		s.LinodeDomainsClient = s.LinodeDomainsClient.SetToken(string(dnsToken))
+		dnsToken := data.DNSToken
+		if dnsToken == "" {
+			dnsToken = data.Token
+		}
+		s.LinodeDomainsClient = s.LinodeDomainsClient.SetToken(dnsToken)
 		return nil
 	}
 	return nil

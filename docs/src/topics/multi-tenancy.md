@@ -80,6 +80,19 @@ Secrets from other namespaces by additionally specifying an optional
 If `.spec.credentialsRef` is set for a LinodeCluster, it should also be set for adjacent resources (e.g. LinodeVPC).
 ```
 
+## API endpoint override
+
+For LinodeCluster, LinodeMachine, LinodeVPC, LinodeFirewall, and LinodePlacementGroup, add an optional `apiurl` key to the referenced Secret to use a different Linode resource API endpoint.
+For example, `apiurl: https://api.example.local` uses that endpoint with the Secret's `apiToken`.
+The URL may include an API version such as `/v4beta`. An empty or omitted `apiurl` uses the controller endpoint.
+The referenced Secret's `apiToken` is used as-is, including an empty value. It never falls back to
+the controller token when the Secret exists. The Linode SDK handles URL parsing.
+If the referenced Secret does not exist, reconciliation still fails and admission still skips
+API-backed checks.
+
+Changing the URL does not migrate existing cloud resources. The override is not applied to DNS or Object Storage clients.
+Linode DNS still uses the referenced Secret's `dnsToken`, falling back to its `apiToken` if `dnsToken` is missing or empty.
+
 ## LinodeMachine
 
 For LinodeMachines, credentials set on the LinodeMachine object will override any credentials supplied by the owner

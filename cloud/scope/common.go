@@ -27,6 +27,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	"github.com/linode/cluster-api-provider-linode/clients"
+	secretcredentials "github.com/linode/cluster-api-provider-linode/internal/credentials"
 	"github.com/linode/cluster-api-provider-linode/observability/wrappers/linodeclient"
 	"github.com/linode/cluster-api-provider-linode/version"
 )
@@ -144,6 +145,17 @@ func CreateLinodeClient(config ClientConfig, opts ...Option) (clients.LinodeClie
 	), nil
 }
 
+// ConfigureResourceClient applies Secret credentials to a reconcile-local or admission-local client.
+func ConfigureResourceClient(linodeClient clients.LinodeClient, data secretcredentials.CredentialData) error {
+	if data.URL != "" {
+		if _, err := linodeClient.UseURL(data.URL); err != nil {
+			return fmt.Errorf("configure apiurl: %w", err)
+		}
+	}
+	linodeClient.SetToken(data.Token)
+	return nil
+}
+
 // S3ClientBuilder constructs S3 clients from an Object Store credentials secret.
 // CreateS3Clients is the production implementation; tests substitute a fake.
 type S3ClientBuilder func(context.Context, *corev1.Secret) (clients.S3Client, clients.S3PresignClient, error)
@@ -189,21 +201,8 @@ func setUpEdgeDNSInterface() (dnsInterface dns.DNS, err error) {
 	return dns.Client(sess), nil
 }
 
-func getCredentialDataFromRef(ctx context.Context, crClient clients.K8sClient, credentialsRef corev1.SecretReference, defaultNamespace, key string) ([]byte, error) {
-	credSecret, err := getCredentials(ctx, crClient, credentialsRef, defaultNamespace)
-	if err != nil {
-		return nil, err
-	}
-	rawData, ok := credSecret.Data[key]
-	if !ok {
-		return nil, fmt.Errorf("no %s key in credentials secret %s/%s", key, credentialsRef.Namespace, credentialsRef.Name)
-	}
-
-	return rawData, nil
-}
-
 func addCredentialsFinalizer(ctx context.Context, crClient clients.K8sClient, credentialsRef corev1.SecretReference, defaultNamespace, finalizer string) error {
-	secret, err := getCredentials(ctx, crClient, credentialsRef, defaultNamespace)
+	secret, err := secretcredentials.GetSecretFromRef(ctx, crClient, credentialsRef, defaultNamespace)
 	if err != nil {
 		return err
 	}
@@ -216,7 +215,7 @@ func addCredentialsFinalizer(ctx context.Context, crClient clients.K8sClient, cr
 }
 
 func removeCredentialsFinalizer(ctx context.Context, crClient clients.K8sClient, credentialsRef corev1.SecretReference, defaultNamespace, finalizer string) error {
-	secret, err := getCredentials(ctx, crClient, credentialsRef, defaultNamespace)
+	secret, err := secretcredentials.GetSecretFromRef(ctx, crClient, credentialsRef, defaultNamespace)
 	if err != nil {
 		return client.IgnoreNotFound(err)
 	}
@@ -226,23 +225,6 @@ func removeCredentialsFinalizer(ctx context.Context, crClient clients.K8sClient,
 		return fmt.Errorf("remove finalizer from credentials secret %s/%s: %w", secret.Namespace, secret.Name, err)
 	}
 	return nil
-}
-
-func getCredentials(ctx context.Context, crClient clients.K8sClient, credentialsRef corev1.SecretReference, defaultNamespace string) (*corev1.Secret, error) {
-	secretRef := client.ObjectKey{
-		Name:      credentialsRef.Name,
-		Namespace: credentialsRef.Namespace,
-	}
-	if secretRef.Namespace == "" {
-		secretRef.Namespace = defaultNamespace
-	}
-
-	var credSecret corev1.Secret
-	if err := crClient.Get(ctx, secretRef, &credSecret); err != nil {
-		return nil, fmt.Errorf("get credentials secret %s/%s: %w", secretRef.Namespace, secretRef.Name, err)
-	}
-
-	return &credSecret, nil
 }
 
 // toFinalizer converts an object into a valid finalizer key representation
