@@ -34,6 +34,8 @@ type FirewallScope struct {
 	LinodeClient   clients.LinodeClient
 	LinodeFirewall *infrav1alpha2.LinodeFirewall
 	Cluster        *clusterv1.Cluster
+
+	ActionType
 }
 
 // FirewallScopeParams defines the input parameters used to create a new Scope.
@@ -53,20 +55,24 @@ func validateFirewallScopeParams(params FirewallScopeParams) error {
 
 // NewFirewallScope creates a new Scope from the supplied parameters.
 // This is meant to be called for each reconcile iteration.
-//
-//nolint:dupl // this is the same as PlacementGroups - worth making into generics later.
 func NewFirewallScope(ctx context.Context, linodeClientConfig ClientConfig, params FirewallScopeParams) (*FirewallScope, error) {
 	if err := validateFirewallScopeParams(params); err != nil {
 		return nil, err
 	}
-	linodeClient, err := CreateLinodeClient(linodeClientConfig, WithRetryCount(0))
+
+	linodeClient, helper, err := initScopeClients(linodeClientConfig, params.LinodeFirewall, params.Client)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create linode client: %w", err)
+		return nil, err
 	}
 
-	helper, err := patch.NewHelper(params.LinodeFirewall, params.Client)
-	if err != nil {
-		return nil, fmt.Errorf("failed to init patch helper: %w", err)
+	var action ActionType
+	switch {
+	case !params.LinodeFirewall.DeletionTimestamp.IsZero():
+		action = ActionTypeDelete
+	case params.LinodeFirewall.Spec.FirewallID != nil:
+		action = ActionTypeUpdate
+	default:
+		action = ActionTypeCreate
 	}
 
 	return &FirewallScope{
@@ -75,6 +81,7 @@ func NewFirewallScope(ctx context.Context, linodeClientConfig ClientConfig, para
 		LinodeFirewall: params.LinodeFirewall,
 		PatchHelper:    helper,
 		Cluster:        params.Cluster,
+		ActionType:     action,
 	}, nil
 }
 
@@ -96,6 +103,11 @@ func (s *FirewallScope) AddFinalizer(ctx context.Context) error {
 	}
 
 	return nil
+}
+
+// RemoveFinalizer removes the finalizer if present.
+func (s *FirewallScope) RemoveFinalizer() {
+	controllerutil.RemoveFinalizer(s.LinodeFirewall, infrav1alpha2.FirewallFinalizer)
 }
 
 func (s *FirewallScope) AddCredentialsRefFinalizer(ctx context.Context) error {
@@ -135,4 +147,8 @@ func (s *FirewallScope) SetCredentialRefTokenForLinodeClients(ctx context.Contex
 		return nil
 	}
 	return nil
+}
+
+func (s *FirewallScope) Action() ActionType {
+	return s.ActionType
 }
