@@ -54,6 +54,8 @@ const (
 	maxLinodePlacementGroupLabelLength = 64
 	// maxLinodeObjectStorageBucketLabelLength is the maximum length for a Linode Object Storage bucket label
 	maxLinodeObjectStorageBucketLabelLength = 63
+	// maxLinodeObjectStorageKeyLabelLength is the maximum length for a Linode Object Storage key label
+	maxLinodeObjectStorageKeyLabelLength = 50
 	// labelLengthDetailFormat is the error detail template shared by every resource's label length check
 	labelLengthDetailFormat = "must be between %d and %d characters"
 )
