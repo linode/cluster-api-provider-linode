@@ -39,6 +39,13 @@ import (
 // log is for logging in this package.
 var linodeplacementgrouplog = logf.Log.WithName("linodeplacementgroup-resource")
 
+const (
+	// minLinodePlacementGroupLabelLength is the minimum length for a Linode placement group label
+	minLinodePlacementGroupLabelLength = 1
+	// maxLinodePlacementGroupLabelLength is the maximum length for a Linode placement group label
+	maxLinodePlacementGroupLabelLength = 64
+)
+
 // SetupLinodePlacementGroupWebhookWithManager registers the webhook for LinodePlacementGroup in the manager.
 func SetupLinodePlacementGroupWebhookWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewWebhookManagedBy(mgr, &infrav1alpha2.LinodePlacementGroup{}).

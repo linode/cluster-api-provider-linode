@@ -355,7 +355,7 @@ func TestValidateCreateLinodeMachine(t *testing.T) {
 				}),
 				Result("error", func(ctx context.Context, mck Mock) {
 					_, err := validator.ValidateCreate(ctx, &machineLongName)
-					assert.ErrorContains(t, err, fmt.Sprintf(labelLengthDetailFormat, minLabelLength, maxLinodeMachineLabelLength))
+					assert.ErrorContains(t, err, fmt.Sprintf(labelLengthDetailFormat, minLinodeMachineLabelLength, maxLinodeMachineLabelLength))
 				}),
 			),
 		),

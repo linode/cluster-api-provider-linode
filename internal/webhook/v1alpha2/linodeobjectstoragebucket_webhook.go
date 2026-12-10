@@ -36,6 +36,13 @@ import (
 // log is for logging in this package.
 var linodeobjectstoragebucketlog = logf.Log.WithName("linodeobjectstoragebucket-resource")
 
+const (
+	// minLinodeObjectStorageBucketLabelLength is the minimum length for a Linode Object Storage bucket label
+	minLinodeObjectStorageBucketLabelLength = 3
+	// maxLinodeObjectStorageBucketLabelLength is the maximum length for a Linode Object Storage bucket label
+	maxLinodeObjectStorageBucketLabelLength = 63
+)
+
 // SetupLinodeObjectStorageBucketWebhookWithManager registers the webhook for LinodeObjectStorageBucket in the manager.
 func SetupLinodeObjectStorageBucketWebhookWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewWebhookManagedBy(mgr, &infrav1alpha2.LinodeObjectStorageBucket{}).
@@ -54,7 +61,7 @@ type LinodeObjectStorageBucketCustomValidator struct {
 func (v *LinodeObjectStorageBucketCustomValidator) ValidateCreate(ctx context.Context, bucket *infrav1alpha2.LinodeObjectStorageBucket) (admission.Warnings, error) {
 	linodeobjectstoragebucketlog.Info("validate create", "name", bucket.Name)
 	// Reject invalid names before building a client or making any Linode API calls.
-	if err := validateLabelLength(bucket.GetName(), minLabelLength, maxLinodeObjectStorageBucketLabelLength, field.NewPath("metadata").Child("name")); err != nil {
+	if err := validateLabelLength(bucket.GetName(), minLinodeObjectStorageBucketLabelLength, maxLinodeObjectStorageBucketLabelLength, field.NewPath("metadata").Child("name")); err != nil {
 		return nil, apierrors.NewInvalid(
 			schema.GroupKind{Group: infrav1alpha2.GroupVersion.Group, Kind: "LinodeObjectStorageBucket"},
 			bucket.Name, field.ErrorList{err})

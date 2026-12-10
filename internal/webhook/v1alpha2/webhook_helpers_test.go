@@ -29,16 +29,18 @@ func TestValidateLabelLength(t *testing.T) {
 
 	path := field.NewPath("metadata").Child("name")
 
+	const minLength, maxLength = 3, 32
+
 	t.Run("within range accepts the name", func(t *testing.T) {
 		t.Parallel()
-		err := validateLabelLength("example", minLabelLength, maxLabelLength, path)
+		err := validateLabelLength("example", minLength, maxLength, path)
 		assert.Nil(t, err)
 	})
 
 	t.Run("out of range rejects the name", func(t *testing.T) {
 		t.Parallel()
-		err := validateLabelLength("ab", minLabelLength, maxLabelLength, path)
+		err := validateLabelLength("ab", minLength, maxLength, path)
 		assert.NotNil(t, err)
-		assert.ErrorContains(t, err, fmt.Sprintf(labelLengthDetailFormat, minLabelLength, maxLabelLength))
+		assert.ErrorContains(t, err, fmt.Sprintf(labelLengthDetailFormat, minLength, maxLength))
 	})
 }

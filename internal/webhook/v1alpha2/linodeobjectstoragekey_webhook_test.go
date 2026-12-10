@@ -67,7 +67,7 @@ func TestValidateLinodeObjectStorageKeyCreate(t *testing.T) {
 				}),
 				Result("error", func(ctx context.Context, mck Mock) {
 					_, err := validator.ValidateCreate(ctx, &lfwLongName)
-					assert.ErrorContains(t, err, fmt.Sprintf(labelLengthDetailFormat, minLabelLength, maxLinodeObjectStorageKeyLabelLength))
+					assert.ErrorContains(t, err, fmt.Sprintf(labelLengthDetailFormat, minLinodeObjectStorageKeyLabelLength, maxLinodeObjectStorageKeyLabelLength))
 				}),
 			),
 		),

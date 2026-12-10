@@ -37,6 +37,13 @@ import (
 
 var linodemachinelog = logf.Log.WithName("linodemachine-resource")
 
+const (
+	// minLinodeMachineLabelLength is the minimum length for a LinodeMachine name
+	minLinodeMachineLabelLength = 3
+	// maxLinodeMachineLabelLength is the maximum length for a Linode instance label
+	maxLinodeMachineLabelLength = 64
+)
+
 type linodeMachineValidator struct {
 	Client client.Client
 }
@@ -57,7 +64,7 @@ func (r *linodeMachineValidator) ValidateCreate(ctx context.Context, machine *in
 
 	// Reject invalid names before building a client or making any Linode API calls,
 	// so a bad naming template can't cause a retry storm against the API.
-	if err := validateLabelLength(machine.GetName(), minLabelLength, maxLinodeMachineLabelLength, field.NewPath("metadata").Child("name")); err != nil {
+	if err := validateLabelLength(machine.GetName(), minLinodeMachineLabelLength, maxLinodeMachineLabelLength, field.NewPath("metadata").Child("name")); err != nil {
 		return nil, apierrors.NewInvalid(
 			schema.GroupKind{Group: infrav1alpha2.GroupVersion.Group, Kind: "LinodeMachine"},
 			machine.Name, field.ErrorList{err})

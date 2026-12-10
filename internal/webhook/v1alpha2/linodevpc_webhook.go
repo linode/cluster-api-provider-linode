@@ -48,6 +48,13 @@ var (
 	LinodeVPCSubnetReserved = mustParseIPSet("192.168.128.0/17")
 )
 
+const (
+	// minLinodeVPCLabelLength is the minimum length for a Linode VPC label
+	minLinodeVPCLabelLength = 1
+	// maxLinodeVPCLabelLength is the maximum length for a Linode VPC label
+	maxLinodeVPCLabelLength = 64
+)
+
 // mustParseIPSet parses the given IP CIDRs as a [go4.org/netipx.IPSet]. It is intended for use with hard-coded strings.
 //
 //nolint:errcheck //^

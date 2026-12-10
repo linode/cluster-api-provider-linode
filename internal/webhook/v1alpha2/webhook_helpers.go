@@ -38,24 +38,6 @@ import (
 const (
 	// defaultClientTimeout is the default timeout for a client Linode API call
 	defaultClientTimeout = time.Second * 10
-	// minLabelLength is the minimum length for a Linode resource label
-	minLabelLength = 3
-	// maxLabelLength is the maximum length for a Linode resource label
-	maxLabelLength = 32
-	// maxLinodeMachineLabelLength is the maximum length for a Linode instance label
-	maxLinodeMachineLabelLength = 64
-	// minLinodeVPCLabelLength is the minimum length for a Linode VPC label
-	minLinodeVPCLabelLength = 1
-	// maxLinodeVPCLabelLength is the maximum length for a Linode VPC label
-	maxLinodeVPCLabelLength = 64
-	// minLinodePlacementGroupLabelLength is the minimum length for a Linode placement group label
-	minLinodePlacementGroupLabelLength = 1
-	// maxLinodePlacementGroupLabelLength is the maximum length for a Linode placement group label
-	maxLinodePlacementGroupLabelLength = 64
-	// maxLinodeObjectStorageBucketLabelLength is the maximum length for a Linode Object Storage bucket label
-	maxLinodeObjectStorageBucketLabelLength = 63
-	// maxLinodeObjectStorageKeyLabelLength is the maximum length for a Linode Object Storage key label
-	maxLinodeObjectStorageKeyLabelLength = 50
 	// labelLengthDetailFormat is the error detail template shared by every resource's label length check
 	labelLengthDetailFormat = "must be between %d and %d characters"
 )

@@ -63,7 +63,7 @@ func TestValidateLinodeFirewallCreate(t *testing.T) {
 				}),
 				Result("error", func(ctx context.Context, mck Mock) {
 					_, err := validator.ValidateCreate(ctx, &lfwLongName)
-					assert.ErrorContains(t, err, fmt.Sprintf(labelLengthDetailFormat, minLabelLength, maxLabelLength))
+					assert.ErrorContains(t, err, fmt.Sprintf(labelLengthDetailFormat, minLinodeFirewallLabelLength, maxLinodeFirewallLabelLength))
 				}),
 			),
 		),

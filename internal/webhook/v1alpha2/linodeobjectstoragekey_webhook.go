@@ -38,6 +38,13 @@ var linodeobjectstoragekeylog = logf.Log.WithName("linodeobjectstoragekey-resour
 //gosec:disable G101 -- This is a false positive
 const defaultKeySecretNameTemplate = "%s-obj-key"
 
+const (
+	// minLinodeObjectStorageKeyLabelLength is the minimum length for a Linode Object Storage key label
+	minLinodeObjectStorageKeyLabelLength = 3
+	// maxLinodeObjectStorageKeyLabelLength is the maximum length for a Linode Object Storage key label
+	maxLinodeObjectStorageKeyLabelLength = 50
+)
+
 // SetupLinodeObjectStorageKeyWebhookWithManager registers the webhook for LinodeObjectStorageKey in the manager.
 func SetupLinodeObjectStorageKeyWebhookWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewWebhookManagedBy(mgr, &infrav1alpha2.LinodeObjectStorageKey{}).
@@ -56,7 +63,7 @@ func (v *LinodeObjectStorageKeyCustomValidator) ValidateCreate(_ context.Context
 	linodeobjectstoragekeylog.Info("Validation for LinodeObjectStorageKey upon creation", "name", key.GetName())
 
 	var errs field.ErrorList
-	if err := validateLabelLength(key.GetName(), minLabelLength, maxLinodeObjectStorageKeyLabelLength, field.NewPath("metadata").Child("name")); err != nil {
+	if err := validateLabelLength(key.GetName(), minLinodeObjectStorageKeyLabelLength, maxLinodeObjectStorageKeyLabelLength, field.NewPath("metadata").Child("name")); err != nil {
 		errs = append(errs, err)
 	}
 	if err := v.validateLinodeObjectStorageKey(key); err != nil {
