@@ -23,6 +23,7 @@ mdbook = "0.5.2"
 jq = "1.8.1"
 "go:github.com/elastic/crd-ref-docs" = "0.3.0"
 "pipx:linode-cli" = "5.68.0"
+"pipx:yamllint" = "1.38.0"
 
 
 [tasks.check]
@@ -48,6 +49,10 @@ run = "make lint"
 [tasks.chainsaw-lint]
 description = "[check] Validate the Chainsaw configuration and every E2E test manifest."
 run = "make chainsaw-lint"
+
+[tasks.yamllint]
+description = "[ci] Lint templates, Chainsaw configuration, and tracked E2E YAML."
+run = "make yamllint"
 
 [tasks.lint-api]
 description = "[verify] Run kube-api-linter; builds bin/golangci-lint-custom if absent."
