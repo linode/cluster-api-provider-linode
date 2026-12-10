@@ -48,6 +48,13 @@ var (
 	LinodeVPCSubnetReserved = mustParseIPSet("192.168.128.0/17")
 )
 
+const (
+	// minLinodeVPCLabelLength is the minimum length for a Linode VPC label
+	minLinodeVPCLabelLength = 1
+	// maxLinodeVPCLabelLength is the maximum length for a Linode VPC label
+	maxLinodeVPCLabelLength = 64
+)
+
 // mustParseIPSet parses the given IP CIDRs as a [go4.org/netipx.IPSet]. It is intended for use with hard-coded strings.
 //
 //nolint:errcheck //^
@@ -86,7 +93,7 @@ func (r *linodeVPCValidator) ValidateCreate(ctx context.Context, vpc *infrav1alp
 	linodevpclog.Info("validate create", "name", vpc.Name)
 
 	// Reject invalid names before building a client or making any Linode API calls.
-	if err := validateLabelLength(vpc.GetName(), field.NewPath("metadata").Child("name")); err != nil {
+	if err := validateLabelLength(vpc.GetName(), minLinodeVPCLabelLength, maxLinodeVPCLabelLength, field.NewPath("metadata").Child("name")); err != nil {
 		return nil, apierrors.NewInvalid(
 			schema.GroupKind{Group: infrav1alpha2.GroupVersion.Group, Kind: "LinodeVPC"},
 			vpc.Name, field.ErrorList{err})

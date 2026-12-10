@@ -31,6 +31,13 @@ import (
 
 var linodefirewalllog = logf.Log.WithName("linodefirewall-resource")
 
+const (
+	// minLinodeFirewallLabelLength is the minimum length for a LinodeFirewall name
+	minLinodeFirewallLabelLength = 3
+	// maxLinodeFirewallLabelLength is the maximum length for a LinodeFirewall name
+	maxLinodeFirewallLabelLength = 32
+)
+
 // SetupLinodeFirewallWebhookWithManager registers the webhook for LinodeFirewall in the manager.
 func SetupLinodeFirewallWebhookWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewWebhookManagedBy(mgr, &infrav1alpha2.LinodeFirewall{}).
@@ -56,7 +63,7 @@ func (v *LinodeFirewallCustomValidator) ValidateCreate(_ context.Context, linode
 	linodefirewalllog.Info("Validation for LinodeFirewall upon creation", "name", linodefirewall.GetName())
 
 	var errs field.ErrorList
-	if err := validateLabelLength(linodefirewall.GetName(), field.NewPath("metadata").Child("name")); err != nil {
+	if err := validateLabelLength(linodefirewall.GetName(), minLinodeFirewallLabelLength, maxLinodeFirewallLabelLength, field.NewPath("metadata").Child("name")); err != nil {
 		errs = append(errs, err)
 	}
 
