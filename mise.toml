@@ -23,6 +23,7 @@ mdbook = "0.5.2"
 jq = "1.8.1"
 "go:github.com/elastic/crd-ref-docs" = "0.3.0"
 "pipx:linode-cli" = "5.68.0"
+"pipx:yamllint" = "1.38.0"
 
 
 [tasks.check]
@@ -48,6 +49,14 @@ run = "make lint"
 [tasks.chainsaw-lint]
 description = "[check] Validate the Chainsaw configuration and every E2E test manifest."
 run = "make chainsaw-lint"
+
+[tasks.yamllint]
+description = "[ci] Lint templates, Chainsaw configuration, and tracked E2E YAML."
+# Keep this task independent of the Go toolchain initialized by Make.
+run = [
+  "yamllint --config-file .yamllint templates",
+  """bash -o pipefail -c 'git ls-files -z -- .chainsaw.yaml "e2e/*.yaml" "e2e/*.yml" | xargs -0 yamllint --strict --config-file .yamllint.yml --'""",
+]
 
 [tasks.lint-api]
 description = "[verify] Run kube-api-linter; builds bin/golangci-lint-custom if absent."
