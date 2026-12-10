@@ -437,7 +437,7 @@ func TestClusterSetCredentialRefTokenForLinodeClients(t *testing.T) {
 		expectedError error
 	}{
 		{
-			name: "Success - Validate getCredentialDataFromRef() returns some apiKey data",
+			name: "Success - Validate APICredentialFromSecretRef() returns API token data",
 			fields: fields{
 				Cluster:           &clusterv1.Cluster{},
 				LinodeMachineList: infrav1alpha2.LinodeMachineList{},

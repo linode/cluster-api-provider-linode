@@ -27,7 +27,7 @@ func APICredentialFromSecretRef(ctx context.Context, reader client.Reader, ref c
 		return CredentialData{}, err
 	}
 
-	// Only the API token is required; the URL and DNS token are optional.
+	// Only the API token is required; the DNS token is optional.
 	token, ok := secret.Data[apiTokenSecretKey]
 	if !ok {
 		return CredentialData{}, fmt.Errorf("no %s key in credentials secret %s/%s", apiTokenSecretKey, ref.Namespace, ref.Name)
