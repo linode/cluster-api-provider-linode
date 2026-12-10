@@ -52,11 +52,7 @@ run = "make chainsaw-lint"
 
 [tasks.yamllint]
 description = "[ci] Lint templates, Chainsaw configuration, and tracked E2E YAML."
-# Keep this task independent of the Go toolchain initialized by Make.
-run = [
-  "yamllint --config-file .yamllint templates",
-  """bash -o pipefail -c 'git ls-files -z -- .chainsaw.yaml "e2e/*.yaml" "e2e/*.yml" | xargs -0 yamllint --strict --config-file .yamllint.yml --'""",
-]
+run = "make yamllint"
 
 [tasks.lint-api]
 description = "[verify] Run kube-api-linter; builds bin/golangci-lint-custom if absent."
