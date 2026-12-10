@@ -410,6 +410,9 @@ func TestClusterDNSTokenSelection(t *testing.T) {
 					SetArg(2, corev1.Secret{Data: tt.data}).Return(nil)
 				resourceClient.EXPECT().SetToken("api")
 				dnsClient.EXPECT().SetToken(tt.dnsToken)
+			} else {
+				resourceClient.EXPECT().SetToken(gomock.Any()).Times(0)
+				dnsClient.EXPECT().SetToken(gomock.Any()).Times(0)
 			}
 			clusterScope := &ClusterScope{
 				Client:              k8sClient,
