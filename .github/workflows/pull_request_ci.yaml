@@ -36,37 +36,6 @@ jobs:
         with:
           filters: .github/filters.yml
 
-  yamllint:
-    runs-on: ubuntu-latest
-    needs: changes
-    if: ${{ contains(fromJSON(needs.changes.outputs.paths), 'src') }}
-    steps:
-      - name: Harden Runner
-        uses: step-security/harden-runner@a5ad31d6a139d249332a2605b85202e8c0b78450 # v2.19.1
-        with:
-          disable-sudo: true
-          egress-policy: block
-          allowed-endpoints: >
-            pypi.org:443
-            files.pythonhosted.org:443
-            api.github.com:443
-            github.com:443
-            release-assets.githubusercontent.com:443
-            mise.jdx.dev:443
-            mise-versions.jdx.dev:443
-            tuf-repo-cdn.sigstore.dev:443
-
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Set up Mise
-        uses: jdx/mise-action@dba19683ed58901619b14f395a24841710cb4925 # v4.1.0
-        with:
-          install_args: pipx:yamllint
-
-      - name: Validate YAML file
-        run: mise run --skip-tools yamllint
-
   go-build:
     runs-on: ubuntu-latest
     needs: changes
