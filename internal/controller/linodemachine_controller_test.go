@@ -5038,4 +5038,136 @@ var _ = Describe("direct vpc functions", Label("machine", "vpc", "functions"), O
 			})
 		})
 	})
+
+	var _ = Describe("reconcileLinodeInterfaceFirewalls", Label("machine", "interfaces", "functions"), Ordered, func() {
+		var mockCtrl *gomock.Controller
+		var mockLinodeClient *mock.MockLinodeClient
+		var mockK8sClient *mock.MockK8sClient
+		var mockRecorder *events.FakeRecorder
+		var reconciler *LinodeMachineReconciler
+		var logger logr.Logger
+		var machineScope *scope.MachineScope
+		var linodeMachine *infrav1alpha2.LinodeMachine
+		var linodeCluster *infrav1alpha2.LinodeCluster
+		var ctx context.Context
+
+		BeforeEach(func() {
+			ctx = context.Background()
+			mockCtrl = gomock.NewController(GinkgoT())
+			mockLinodeClient = mock.NewMockLinodeClient(mockCtrl)
+			mockK8sClient = mock.NewMockK8sClient(mockCtrl)
+			mockRecorder = events.NewFakeRecorder(10)
+			logger = zap.New()
+
+			linodeMachine = &infrav1alpha2.LinodeMachine{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "test-machine",
+					Namespace: "default",
+				},
+				Spec: infrav1alpha2.LinodeMachineSpec{},
+			}
+
+			linodeCluster = &infrav1alpha2.LinodeCluster{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "test-cluster",
+					Namespace: "default",
+				},
+				Spec: infrav1alpha2.LinodeClusterSpec{},
+			}
+
+			machineScope = &scope.MachineScope{
+				LinodeClient:  mockLinodeClient,
+				Client:        mockK8sClient,
+				LinodeMachine: linodeMachine,
+				LinodeCluster: linodeCluster,
+			}
+
+			reconciler = &LinodeMachineReconciler{
+				Client:   mockK8sClient,
+				Recorder: mockRecorder,
+			}
+		})
+
+		AfterEach(func() {
+			mockCtrl.Finish()
+		})
+
+		Context("when interface needs firewall update", func() {
+			BeforeEach(func() {
+				mockLinodeClient.EXPECT().UpdateInterface(gomock.Any(), gomock.Eq(123), gomock.Eq(1),
+					gomock.Eq(linodego.LinodeInterfaceUpdateOptions{
+						FirewallID: new(456),
+					})).Return(&linodego.LinodeInterface{
+					ID:         1,
+					FirewallID: new(456),
+				}, nil)
+			})
+
+			It("should successfully update firewall ID", func() {
+				ifaceFWIDs := map[int][]int{
+					1: {789}, // interface 1 has firewall 789
+				}
+				err := reconciler.reconcileLinodeInterfaceFirewalls(ctx, logger, machineScope, 123, ifaceFWIDs, 456)
+				Expect(err).NotTo(HaveOccurred())
+			})
+		})
+
+		Context("when interface already has the desired firewall", func() {
+			It("should not call UpdateInterface", func() {
+				ifaceFWIDs := map[int][]int{
+					1: {456}, // interface 1 already has firewall 456
+				}
+				err := reconciler.reconcileLinodeInterfaceFirewalls(ctx, logger, machineScope, 123, ifaceFWIDs, 456)
+				Expect(err).NotTo(HaveOccurred())
+			})
+		})
+
+		Context("when UpdateInterface fails", func() {
+			BeforeEach(func() {
+				mockLinodeClient.EXPECT().UpdateInterface(gomock.Any(), gomock.Eq(123), gomock.Eq(1),
+					gomock.Eq(linodego.LinodeInterfaceUpdateOptions{
+						FirewallID: new(456),
+					})).Return(nil, errors.New("API error"))
+			})
+
+			It("should return error", func() {
+				ifaceFWIDs := map[int][]int{
+					1: {789},
+				}
+				err := reconciler.reconcileLinodeInterfaceFirewalls(ctx, logger, machineScope, 123, ifaceFWIDs, 456)
+				Expect(err).To(HaveOccurred())
+				Expect(err.Error()).To(ContainSubstring("API error"))
+			})
+		})
+
+		Context("when multiple interfaces need update", func() {
+			BeforeEach(func() {
+				gomock.InOrder(
+					mockLinodeClient.EXPECT().UpdateInterface(gomock.Any(), gomock.Eq(123), gomock.Eq(1),
+						gomock.Eq(linodego.LinodeInterfaceUpdateOptions{
+							FirewallID: new(456),
+						})).Return(&linodego.LinodeInterface{
+						ID:         1,
+						FirewallID: new(456),
+					}, nil),
+					mockLinodeClient.EXPECT().UpdateInterface(gomock.Any(), gomock.Eq(123), gomock.Eq(2),
+						gomock.Eq(linodego.LinodeInterfaceUpdateOptions{
+							FirewallID: new(456),
+						})).Return(&linodego.LinodeInterface{
+						ID:         2,
+						FirewallID: new(456),
+					}, nil),
+				)
+			})
+
+			It("should update all interfaces that need it", func() {
+				ifaceFWIDs := map[int][]int{
+					1: {789},
+					2: {999},
+				}
+				err := reconciler.reconcileLinodeInterfaceFirewalls(ctx, logger, machineScope, 123, ifaceFWIDs, 456)
+				Expect(err).NotTo(HaveOccurred())
+			})
+		})
+	})
 })
