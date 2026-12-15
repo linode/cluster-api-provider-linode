@@ -35,7 +35,7 @@ spec:
                 value: ($key)
             content: |
               set -e
-              
+
               curl -s \
                 -X POST \
                 -H "Authorization: Bearer $LINODE_TOKEN" \
@@ -112,7 +112,7 @@ spec:
                 value: ($key)
             content: |
               set -e
-              
+
               curl -s \
                 -X DELETE \
                 -H "Authorization: Bearer $LINODE_TOKEN" \

@@ -27,6 +27,7 @@ import (
 
 	infrav1alpha2 "github.com/linode/cluster-api-provider-linode/api/v1alpha2"
 	"github.com/linode/cluster-api-provider-linode/clients"
+	"github.com/linode/cluster-api-provider-linode/internal/credentials"
 )
 
 // VPCScope defines the basic context for an actuator to operate upon.
@@ -36,6 +37,8 @@ type VPCScope struct {
 	LinodeClient clients.LinodeClient
 	LinodeVPC    *infrav1alpha2.LinodeVPC
 	Cluster      *clusterv1.Cluster
+
+	ActionType
 }
 
 // VPCScopeParams defines the input parameters used to create a new Scope.
@@ -55,20 +58,24 @@ func validateVPCScopeParams(params VPCScopeParams) error {
 
 // NewVPCScope creates a new Scope from the supplied parameters.
 // This is meant to be called for each reconcile iteration.
-//
-//nolint:dupl // this is the same as PlacementGroups - worth making into generics later.
 func NewVPCScope(ctx context.Context, linodeClientConfig ClientConfig, params VPCScopeParams) (*VPCScope, error) {
 	if err := validateVPCScopeParams(params); err != nil {
 		return nil, err
 	}
-	linodeClient, err := CreateLinodeClient(linodeClientConfig, WithRetryCount(0))
+
+	linodeClient, helper, err := initScopeClients(linodeClientConfig, params.LinodeVPC, params.Client)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create linode client: %w", err)
+		return nil, err
 	}
 
-	helper, err := patch.NewHelper(params.LinodeVPC, params.Client)
-	if err != nil {
-		return nil, fmt.Errorf("failed to init patch helper: %w", err)
+	var action ActionType
+	switch {
+	case !params.LinodeVPC.DeletionTimestamp.IsZero():
+		action = ActionTypeDelete
+	case params.LinodeVPC.Spec.VPCID != nil:
+		action = ActionTypeUpdate
+	default:
+		action = ActionTypeCreate
 	}
 
 	return &VPCScope{
@@ -77,6 +84,7 @@ func NewVPCScope(ctx context.Context, linodeClientConfig ClientConfig, params VP
 		LinodeVPC:    params.LinodeVPC,
 		PatchHelper:  helper,
 		Cluster:      params.Cluster,
+		ActionType:   action,
 	}, nil
 }
 
@@ -98,6 +106,12 @@ func (s *VPCScope) AddFinalizer(ctx context.Context) error {
 	}
 
 	return nil
+}
+
+// RemoveFinalizer removes the finalizer if present.
+func (s *VPCScope) RemoveFinalizer() {
+	controllerutil.RemoveFinalizer(s.LinodeVPC, infrav1alpha2.VPCFinalizer)
+	controllerutil.RemoveFinalizer(s.LinodeVPC, infrav1alpha2.GroupVersion.String())
 }
 
 func (s *VPCScope) AddCredentialsRefFinalizer(ctx context.Context) error {
@@ -122,13 +136,16 @@ func (s *VPCScope) RemoveCredentialsRefFinalizer(ctx context.Context) error {
 
 func (s *VPCScope) SetCredentialRefTokenForLinodeClients(ctx context.Context) error {
 	if s.LinodeVPC.Spec.CredentialsRef != nil {
-		// TODO: This key is hard-coded (for now) to match the externally-managed `manager-credentials` Secret.
-		apiToken, err := getCredentialDataFromRef(ctx, s.Client, *s.LinodeVPC.Spec.CredentialsRef, s.LinodeVPC.GetNamespace(), "apiToken")
+		data, err := credentials.APICredentialFromSecretRef(ctx, s.Client, *s.LinodeVPC.Spec.CredentialsRef, s.LinodeVPC.GetNamespace())
 		if err != nil {
 			return fmt.Errorf("credentials from secret ref: %w", err)
 		}
-		s.LinodeClient = s.LinodeClient.SetToken(string(apiToken))
+		s.LinodeClient = s.LinodeClient.SetToken(data.Token)
 		return nil
 	}
 	return nil
+}
+
+func (s *VPCScope) Action() ActionType {
+	return s.ActionType
 }

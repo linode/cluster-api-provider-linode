@@ -384,6 +384,47 @@ func TestRemoveCredentialsRefFinalizer(t *testing.T) {
 	}
 }
 
+func TestClusterDNSTokenSelection(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct {
+		name     string
+		data     map[string][]byte
+		dnsToken string
+	}{
+		{"explicit DNS token", map[string][]byte{"apiToken": []byte("api"), "dnsToken": []byte("dns")}, "dns"},
+		{"missing DNS token", map[string][]byte{"apiToken": []byte("api")}, "api"},
+		{"empty DNS token", map[string][]byte{"apiToken": []byte("api"), "dnsToken": {}}, "api"},
+		{"no reference", nil, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ctrl := gomock.NewController(t)
+			k8sClient := mock.NewMockK8sClient(ctrl)
+			resourceClient := mock.NewMockLinodeClient(ctrl)
+			dnsClient := mock.NewMockLinodeClient(ctrl)
+			cluster := &infrav1alpha2.LinodeCluster{}
+			if tt.data != nil {
+				cluster.Spec.CredentialsRef = &corev1.SecretReference{Name: "credentials", Namespace: "test"}
+				k8sClient.EXPECT().Get(gomock.Any(), client.ObjectKey{Namespace: "test", Name: "credentials"}, gomock.Any()).
+					SetArg(2, corev1.Secret{Data: tt.data}).Return(nil)
+				resourceClient.EXPECT().SetToken("api")
+				dnsClient.EXPECT().SetToken(tt.dnsToken)
+			} else {
+				resourceClient.EXPECT().SetToken(gomock.Any()).Times(0)
+				dnsClient.EXPECT().SetToken(gomock.Any()).Times(0)
+			}
+			clusterScope := &ClusterScope{
+				Client:              k8sClient,
+				LinodeClient:        resourceClient,
+				LinodeDomainsClient: dnsClient,
+				LinodeCluster:       cluster,
+			}
+			assert.NoError(t, clusterScope.SetCredentialRefTokenForLinodeClients(t.Context()))
+		})
+	}
+}
+
 func TestClusterSetCredentialRefTokenForLinodeClients(t *testing.T) {
 	t.Parallel()
 	type fields struct {
@@ -399,7 +440,7 @@ func TestClusterSetCredentialRefTokenForLinodeClients(t *testing.T) {
 		expectedError error
 	}{
 		{
-			name: "Success - Validate getCredentialDataFromRef() returns some apiKey data",
+			name: "Success - Validate APICredentialFromSecretRef() returns API token data",
 			fields: fields{
 				Cluster:           &clusterv1.Cluster{},
 				LinodeMachineList: infrav1alpha2.LinodeMachineList{},

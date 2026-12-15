@@ -22,7 +22,7 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/linode/linodego/v2"
+	"github.com/linode/linodego/v3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
@@ -32,6 +32,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	infrav1alpha2 "github.com/linode/cluster-api-provider-linode/api/v1alpha2"
+	"github.com/linode/cluster-api-provider-linode/internal/credentials"
 	"github.com/linode/cluster-api-provider-linode/mock"
 
 	. "github.com/linode/cluster-api-provider-linode/mock/mocktest"
@@ -222,7 +223,7 @@ func TestValidateLinodeClusterCreate(t *testing.T) {
 				}),
 				Result("error", func(ctx context.Context, mck Mock) {
 					_, err := validator.ValidateCreate(ctx, &clusterLongName)
-					assert.ErrorContains(t, err, labelLengthDetail)
+					assert.ErrorContains(t, err, fmt.Sprintf(labelLengthDetailFormat, minLinodeClusterLabelLength, maxLinodeClusterLabelLength))
 				}),
 			),
 		),
@@ -246,9 +247,9 @@ func TestValidateLinodeClusterCreate(t *testing.T) {
 						}).AnyTimes()
 				}),
 				Result("valid", func(ctx context.Context, mck Mock) {
-					str, err := getCredentialDataFromRef(ctx, mockK8sClient, *credentialsRefCluster.Spec.CredentialsRef, cluster.GetNamespace())
+					data, err := credentials.APICredentialFromSecretRef(ctx, mockK8sClient, *credentialsRefCluster.Spec.CredentialsRef, cluster.GetNamespace())
 					require.NoError(t, err)
-					assert.Equal(t, []byte("token"), str)
+					assert.Equal(t, "token", data.Token)
 				}),
 			),
 		),
@@ -322,7 +323,7 @@ func TestValidateLinodeClusterUpdate(t *testing.T) {
 				}),
 				Result("error", func(ctx context.Context, mck Mock) {
 					_, err := validator.ValidateCreate(ctx, &clusterLongName)
-					assert.ErrorContains(t, err, labelLengthDetail)
+					assert.ErrorContains(t, err, fmt.Sprintf(labelLengthDetailFormat, minLinodeClusterLabelLength, maxLinodeClusterLabelLength))
 				}),
 			),
 		),
@@ -346,9 +347,9 @@ func TestValidateLinodeClusterUpdate(t *testing.T) {
 						}).AnyTimes()
 				}),
 				Result("valid", func(ctx context.Context, mck Mock) {
-					str, err := getCredentialDataFromRef(ctx, mockK8sClient, *credentialsRefCluster.Spec.CredentialsRef, cluster.GetNamespace())
+					data, err := credentials.APICredentialFromSecretRef(ctx, mockK8sClient, *credentialsRefCluster.Spec.CredentialsRef, cluster.GetNamespace())
 					require.NoError(t, err)
-					assert.Equal(t, []byte("token"), str)
+					assert.Equal(t, "token", data.Token)
 				}),
 			),
 		),

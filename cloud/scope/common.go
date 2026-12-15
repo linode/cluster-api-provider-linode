@@ -20,12 +20,14 @@ import (
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
-	"github.com/linode/linodego/v2"
+	"github.com/linode/linodego/v3"
 	corev1 "k8s.io/api/core/v1"
+	"sigs.k8s.io/cluster-api/util/patch"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	"github.com/linode/cluster-api-provider-linode/clients"
+	secretcredentials "github.com/linode/cluster-api-provider-linode/internal/credentials"
 	"github.com/linode/cluster-api-provider-linode/observability/wrappers/linodeclient"
 	"github.com/linode/cluster-api-provider-linode/version"
 )
@@ -39,6 +41,20 @@ const (
 
 	// defaultObjectStorageSignedUrlExpiry is the default expiration for Object Storage signed URls
 	defaultObjectStorageSignedUrlExpiry = 15 * time.Minute
+)
+
+// ActionType defines the type of action being performed on the resource.
+type ActionType uint
+
+const (
+	// ActionTypeUnknown indicates that the action being performed is unknown or not specified.
+	ActionTypeUnknown ActionType = iota
+	// ActionTypeCreate indicates that the action being performed is a create operation.
+	ActionTypeCreate
+	// ActionTypeUpdate indicates that the action being performed is an update operation.
+	ActionTypeUpdate
+	// ActionTypeDelete indicates that the action being performed is a delete operation.
+	ActionTypeDelete
 )
 
 type Option struct {
@@ -59,6 +75,18 @@ type ClientConfig struct {
 	RootCertificatePath string
 
 	Timeout time.Duration
+}
+
+func initScopeClients(config ClientConfig, object client.Object, k8sClient clients.K8sClient) (clients.LinodeClient, *patch.Helper, error) {
+	linodeClient, err := CreateLinodeClient(config, WithRetryCount(0))
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to create linode client: %w", err)
+	}
+	helper, err := patch.NewHelper(object, k8sClient)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to init patch helper: %w", err)
+	}
+	return linodeClient, helper, nil
 }
 
 func CreateLinodeClient(config ClientConfig, opts ...Option) (clients.LinodeClient, error) {
@@ -162,21 +190,8 @@ func setUpEdgeDNSInterface() (dnsInterface dns.DNS, err error) {
 	return dns.Client(sess), nil
 }
 
-func getCredentialDataFromRef(ctx context.Context, crClient clients.K8sClient, credentialsRef corev1.SecretReference, defaultNamespace, key string) ([]byte, error) {
-	credSecret, err := getCredentials(ctx, crClient, credentialsRef, defaultNamespace)
-	if err != nil {
-		return nil, err
-	}
-	rawData, ok := credSecret.Data[key]
-	if !ok {
-		return nil, fmt.Errorf("no %s key in credentials secret %s/%s", key, credentialsRef.Namespace, credentialsRef.Name)
-	}
-
-	return rawData, nil
-}
-
 func addCredentialsFinalizer(ctx context.Context, crClient clients.K8sClient, credentialsRef corev1.SecretReference, defaultNamespace, finalizer string) error {
-	secret, err := getCredentials(ctx, crClient, credentialsRef, defaultNamespace)
+	secret, err := secretcredentials.GetSecretFromRef(ctx, crClient, credentialsRef, defaultNamespace)
 	if err != nil {
 		return err
 	}
@@ -189,7 +204,7 @@ func addCredentialsFinalizer(ctx context.Context, crClient clients.K8sClient, cr
 }
 
 func removeCredentialsFinalizer(ctx context.Context, crClient clients.K8sClient, credentialsRef corev1.SecretReference, defaultNamespace, finalizer string) error {
-	secret, err := getCredentials(ctx, crClient, credentialsRef, defaultNamespace)
+	secret, err := secretcredentials.GetSecretFromRef(ctx, crClient, credentialsRef, defaultNamespace)
 	if err != nil {
 		return client.IgnoreNotFound(err)
 	}
@@ -199,23 +214,6 @@ func removeCredentialsFinalizer(ctx context.Context, crClient clients.K8sClient,
 		return fmt.Errorf("remove finalizer from credentials secret %s/%s: %w", secret.Namespace, secret.Name, err)
 	}
 	return nil
-}
-
-func getCredentials(ctx context.Context, crClient clients.K8sClient, credentialsRef corev1.SecretReference, defaultNamespace string) (*corev1.Secret, error) {
-	secretRef := client.ObjectKey{
-		Name:      credentialsRef.Name,
-		Namespace: credentialsRef.Namespace,
-	}
-	if secretRef.Namespace == "" {
-		secretRef.Namespace = defaultNamespace
-	}
-
-	var credSecret corev1.Secret
-	if err := crClient.Get(ctx, secretRef, &credSecret); err != nil {
-		return nil, fmt.Errorf("get credentials secret %s/%s: %w", secretRef.Namespace, secretRef.Name, err)
-	}
-
-	return &credSecret, nil
 }
 
 // toFinalizer converts an object into a valid finalizer key representation

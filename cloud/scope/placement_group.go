@@ -27,6 +27,7 @@ import (
 
 	infrav1alpha2 "github.com/linode/cluster-api-provider-linode/api/v1alpha2"
 	"github.com/linode/cluster-api-provider-linode/clients"
+	"github.com/linode/cluster-api-provider-linode/internal/credentials"
 )
 
 // PlacementGroupScope defines the basic context for an actuator to operate upon.
@@ -36,6 +37,8 @@ type PlacementGroupScope struct {
 	LinodeClient         clients.LinodeClient
 	LinodePlacementGroup *infrav1alpha2.LinodePlacementGroup
 	Cluster              *clusterv1.Cluster
+
+	ActionType
 }
 
 // PlacementGroupScopeParams defines the input parameters used to create a new Scope.
@@ -73,6 +76,12 @@ func (s *PlacementGroupScope) AddFinalizer(ctx context.Context) error {
 	return nil
 }
 
+// RemoveFinalizer removes the finalizer if present.
+func (s *PlacementGroupScope) RemoveFinalizer() {
+	controllerutil.RemoveFinalizer(s.LinodePlacementGroup, infrav1alpha2.PlacementGroupFinalizer)
+	controllerutil.RemoveFinalizer(s.LinodePlacementGroup, infrav1alpha2.GroupVersion.String())
+}
+
 func (s *PlacementGroupScope) AddCredentialsRefFinalizer(ctx context.Context) error {
 	if s.LinodePlacementGroup.Spec.CredentialsRef == nil {
 		return nil
@@ -95,20 +104,24 @@ func (s *PlacementGroupScope) RemoveCredentialsRefFinalizer(ctx context.Context)
 
 // NewPlacementGroupScope creates a new Scope from the supplied parameters.
 // This is meant to be called for each reconcile iteration.
-//
-//nolint:dupl // This is pretty much the same as VPC, maybe a candidate to use generics later.
 func NewPlacementGroupScope(ctx context.Context, linodeClientConfig ClientConfig, params PlacementGroupScopeParams) (*PlacementGroupScope, error) {
 	if err := validatePlacementGroupScope(params); err != nil {
 		return nil, err
 	}
-	linodeClient, err := CreateLinodeClient(linodeClientConfig, WithRetryCount(0))
+
+	linodeClient, helper, err := initScopeClients(linodeClientConfig, params.LinodePlacementGroup, params.Client)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create linode client: %w", err)
+		return nil, err
 	}
 
-	helper, err := patch.NewHelper(params.LinodePlacementGroup, params.Client)
-	if err != nil {
-		return nil, fmt.Errorf("failed to init patch helper: %w", err)
+	var action ActionType
+	switch {
+	case !params.LinodePlacementGroup.DeletionTimestamp.IsZero():
+		action = ActionTypeDelete
+	case params.LinodePlacementGroup.Spec.PGID != nil:
+		action = ActionTypeUpdate
+	default:
+		action = ActionTypeCreate
 	}
 
 	return &PlacementGroupScope{
@@ -117,18 +130,26 @@ func NewPlacementGroupScope(ctx context.Context, linodeClientConfig ClientConfig
 		LinodePlacementGroup: params.LinodePlacementGroup,
 		PatchHelper:          helper,
 		Cluster:              params.Cluster,
+		ActionType:           action,
 	}, nil
 }
 
 func (s *PlacementGroupScope) SetCredentialRefTokenForLinodeClients(ctx context.Context) error {
 	if s.LinodePlacementGroup.Spec.CredentialsRef != nil {
-		// TODO: This key is hard-coded (for now) to match the externally-managed `manager-credentials` Secret.
-		apiToken, err := getCredentialDataFromRef(ctx, s.Client, *s.LinodePlacementGroup.Spec.CredentialsRef, s.LinodePlacementGroup.GetNamespace(), "apiToken")
+		data, err := credentials.APICredentialFromSecretRef(ctx, s.Client, *s.LinodePlacementGroup.Spec.CredentialsRef, s.LinodePlacementGroup.GetNamespace())
 		if err != nil {
 			return fmt.Errorf("credentials from secret ref: %w", err)
 		}
-		s.LinodeClient = s.LinodeClient.SetToken(string(apiToken))
+		s.LinodeClient = s.LinodeClient.SetToken(data.Token)
 		return nil
 	}
 	return nil
+}
+
+func (s *PlacementGroupScope) ResourceCreated() bool {
+	return s.LinodePlacementGroup.Spec.PGID != nil
+}
+
+func (s *PlacementGroupScope) Action() ActionType {
+	return s.ActionType
 }

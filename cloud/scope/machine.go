@@ -13,6 +13,7 @@ import (
 
 	infrav1alpha2 "github.com/linode/cluster-api-provider-linode/api/v1alpha2"
 	"github.com/linode/cluster-api-provider-linode/clients"
+	"github.com/linode/cluster-api-provider-linode/internal/credentials"
 )
 
 type MachineScopeParams struct {
@@ -132,7 +133,7 @@ func (m *MachineScope) GetBootstrapData(ctx context.Context) ([]byte, error) {
 }
 
 func (m *MachineScope) GetObjectStoreCredentials(ctx context.Context, ref corev1.SecretReference) (*corev1.Secret, error) {
-	secret, err := getCredentials(ctx, m.Client, ref, m.LinodeCluster.GetNamespace())
+	secret, err := credentials.GetSecretFromRef(ctx, m.Client, ref, m.LinodeCluster.GetNamespace())
 	if err != nil {
 		return nil, err
 	}
@@ -181,12 +182,11 @@ func (s *MachineScope) SetCredentialRefTokenForLinodeClients(ctx context.Context
 		credentialRef = s.LinodeCluster.Spec.CredentialsRef
 		defaultNamespace = s.LinodeCluster.GetNamespace()
 	}
-	// TODO: This key is hard-coded (for now) to match the externally-managed `manager-credentials` Secret.
-	apiToken, err := getCredentialDataFromRef(ctx, s.Client, *credentialRef, defaultNamespace, "apiToken")
+	data, err := credentials.APICredentialFromSecretRef(ctx, s.Client, *credentialRef, defaultNamespace)
 	if err != nil {
 		return fmt.Errorf("credentials from secret ref: %w", err)
 	}
-	s.LinodeClient = s.LinodeClient.SetToken(string(apiToken))
-	s.TokenHash = GetHash(string(apiToken))
+	s.LinodeClient = s.LinodeClient.SetToken(data.Token)
+	s.TokenHash = GetHash(data.Token)
 	return nil
 }

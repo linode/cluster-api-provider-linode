@@ -23,7 +23,7 @@ import (
 	"regexp"
 	"slices"
 
-	"github.com/linode/linodego/v2"
+	"github.com/linode/linodego/v3"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/validation/field"
@@ -38,6 +38,13 @@ import (
 
 // log is for logging in this package.
 var linodeplacementgrouplog = logf.Log.WithName("linodeplacementgroup-resource")
+
+const (
+	// minLinodePlacementGroupLabelLength is the minimum length for a Linode placement group label
+	minLinodePlacementGroupLabelLength = 1
+	// maxLinodePlacementGroupLabelLength is the maximum length for a Linode placement group label
+	maxLinodePlacementGroupLabelLength = 64
+)
 
 // SetupLinodePlacementGroupWebhookWithManager registers the webhook for LinodePlacementGroup in the manager.
 func SetupLinodePlacementGroupWebhookWithManager(mgr ctrl.Manager) error {
@@ -60,7 +67,7 @@ func (v *LinodePlacementGroupCustomValidator) ValidateCreate(ctx context.Context
 	linodeplacementgrouplog.Info("Validation for LinodePlacementGroup upon creation", "name", pg.GetName())
 
 	// Reject invalid names before building a client or making any Linode API calls.
-	if err := validateLabelLength(pg.GetName(), field.NewPath("metadata").Child("name")); err != nil {
+	if err := validateLabelLength(pg.GetName(), minLinodePlacementGroupLabelLength, maxLinodePlacementGroupLabelLength, field.NewPath("metadata").Child("name")); err != nil {
 		return nil, apierrors.NewInvalid(
 			schema.GroupKind{Group: infrav1alpha2.GroupVersion.Group, Kind: "LinodePlacementGroup"},
 			pg.Name, field.ErrorList{err})

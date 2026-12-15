@@ -9,7 +9,7 @@ import (
 	"text/template"
 
 	"github.com/go-logr/logr"
-	"github.com/linode/linodego/v2"
+	"github.com/linode/linodego/v3"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	clusteraddonsv1 "sigs.k8s.io/cluster-api/api/addons/v1beta2"
@@ -18,6 +18,7 @@ import (
 
 	infrav1alpha2 "github.com/linode/cluster-api-provider-linode/api/v1alpha2"
 	"github.com/linode/cluster-api-provider-linode/clients"
+	"github.com/linode/cluster-api-provider-linode/internal/credentials"
 )
 
 type ObjectStorageKeyScopeParams struct {
@@ -174,12 +175,11 @@ func (s *ObjectStorageKeyScope) ShouldRotateKey() bool {
 // Override the controller credentials with ones from the Cluster's Secret reference (if supplied).
 func (s *ObjectStorageKeyScope) SetCredentialRefTokenForLinodeClients(ctx context.Context) error {
 	if s.Key.Spec.CredentialsRef != nil {
-		// TODO: This key is hard-coded (for now) to match the externally-managed `manager-credentials` Secret.
-		apiToken, err := getCredentialDataFromRef(ctx, s.Client, *s.Key.Spec.CredentialsRef, s.Key.GetNamespace(), "apiToken")
+		data, err := credentials.APICredentialFromSecretRef(ctx, s.Client, *s.Key.Spec.CredentialsRef, s.Key.GetNamespace())
 		if err != nil {
 			return fmt.Errorf("credentials from secret ref: %w", err)
 		}
-		s.LinodeClient = s.LinodeClient.SetToken(string(apiToken))
+		s.LinodeClient = s.LinodeClient.SetToken(data.Token)
 		return nil
 	}
 	return nil

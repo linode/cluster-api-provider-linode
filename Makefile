@@ -11,7 +11,7 @@ KOCACHE             ?= $(HOME)/.ko
 # ko's --local path uses DOCKER_HOST directly rather than Docker CLI contexts.
 DOCKER_HOST          ?= $(shell docker context inspect --format '{{.Endpoints.docker.Host}}')
 # client-go v0.N.x pairs with envtest Kubernetes 1.N.x; pin the minor so local and CI use the same control plane.
-ENVTEST_K8S_VERSION := $(shell go list -m -f '{{.Version}}' k8s.io/client-go | sed -E 's/^v0\.([0-9]+)\..*/1.\1.x/')
+ENVTEST_K8S_VERSION = $(shell go list -m -f '{{.Version}}' k8s.io/client-go | sed -E 's/^v0\.([0-9]+)\..*/1.\1.x/')
 BUILD_ARGS          := --build-arg VERSION=$(VERSION)
 SHELL                = /usr/bin/env bash -o pipefail
 .SHELLFLAGS          = -ec
@@ -30,12 +30,6 @@ ARCH_SHORT := amd64
 else ifeq ($(ARCH_SHORT),aarch64)
 ARCH_SHORT := arm64
 endif
-# Get the currently used golang install path (in GOPATH/bin, unless GOBIN is set)
-ifeq (,$(shell go env GOBIN))
-GOBIN=$(shell go env GOPATH)/bin
-else
-GOBIN=$(shell go env GOBIN)
-endif
 
 #####################################################################
 ##@ Build All
@@ -52,11 +46,7 @@ all: build
 # file as xyz: ## something, and then pretty-format the target and help. Then,
 # if there's a line with ##@ something, that gets pretty-printed as a category.
 # More info on the usage of ANSI control characters for terminal formatting:
-# https://en.wikipedia.org/wiki/ANSI_escape_code#SGR_parameters
-# More info on the awk command:
 # http://linuxcommand.org/lc3_adv_awk.php
-
-
 ## --------------------------------------
 ## Help
 ## --------------------------------------
@@ -158,6 +148,11 @@ test: generate fmt vet ## Run tests.
 .PHONY: e2etest
 e2etest: generate local-release local-deploy
 	SSE_KEY=$$(openssl rand -base64 32) chainsaw test ./e2e --parallel 2 --selector $(E2E_SELECTOR) $(E2E_FLAGS)
+
+.PHONY: yamllint
+yamllint: ## Lint templates, Chainsaw configuration, and tracked E2E YAML.
+	yamllint --config-file .yamllint templates
+	git ls-files -z -- .chainsaw.yaml 'e2e/*.yaml' 'e2e/*.yml' | xargs -0 yamllint --strict --config-file .yamllint.yml --
 
 .PHONY: chainsaw-lint
 chainsaw-lint: ## Validate the Chainsaw configuration and every test manifest.

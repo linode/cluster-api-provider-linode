@@ -7,7 +7,7 @@ import (
 	"github.com/akamai/AkamaiOPEN-edgegrid-golang/v12/pkg/dns"
 	awssigner "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
-	"github.com/linode/linodego/v2"
+	"github.com/linode/linodego/v3"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
