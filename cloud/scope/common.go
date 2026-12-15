@@ -147,13 +147,13 @@ func CreateLinodeClient(config ClientConfig, opts ...Option) (clients.LinodeClie
 
 // ConfigureLinodeClient applies Secret credentials to a reconcile-local or admission-local client.
 func ConfigureLinodeClient(linodeClient clients.LinodeClient, data secretcredentials.CredentialData) error {
+	if strings.TrimSpace(data.Token) == "" {
+		return errors.New("failed to configure linode client: token cannot be blank")
+	}
 	linodeClient.SetToken(data.Token)
 	if data.URL != "" {
-		if strings.TrimSpace(data.Token) == "" {
-			return errors.New("failed to configure linodeClient with apiurl: token cannot be empty")
-		}
 		if _, err := linodeClient.UseURL(data.URL); err != nil {
-			return fmt.Errorf("failed to configure linodeClient with apiurl: %w", err)
+			return fmt.Errorf("failed to configure linode client: failed to set apiurl: %w", err)
 		}
 	}
 	return nil
@@ -169,14 +169,8 @@ func ConfigureLinodeDNSClient(linodeClient clients.LinodeClient, data secretcred
 	if dnsToken == "" {
 		dnsToken = data.Token
 	}
-	if dnsURL != "" && strings.TrimSpace(dnsToken) == "" {
-		return errors.New("failed to configure linode DNS Client with dnsurl: token cannot be empty")
-	}
-	linodeClient.SetToken(dnsToken)
-	if dnsURL != "" {
-		if _, err := linodeClient.UseURL(dnsURL); err != nil {
-			return fmt.Errorf("failed to configure linode DNS Client with dnsurl: %w", err)
-		}
+	if err := ConfigureLinodeClient(linodeClient, secretcredentials.CredentialData{Token: dnsToken, URL: dnsURL}); err != nil {
+		return fmt.Errorf("failed to configure linode DNS Client: %w", err)
 	}
 	return nil
 }

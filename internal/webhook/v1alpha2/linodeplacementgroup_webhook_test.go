@@ -119,7 +119,8 @@ func TestValidateLinodePlacementGroup(t *testing.T) {
 }
 
 func TestValidateCreateLinodePlacementGroup(t *testing.T) {
-	t.Parallel()
+	t.Setenv("LINODE_TOKEN", "controller-token")
+	t.Setenv("LINODE_URL", "http://127.0.0.1:1")
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()
 

@@ -88,10 +88,9 @@ For LinodeCluster, LinodeMachine, LinodeVPC, LinodeFirewall, and LinodePlacement
 For example, `apiurl: https://api.example.local` uses that endpoint with the Secret's `apiToken`.
 The URL may include an API version such as `/v4beta`.
 An empty or omitted `apiurl` uses the controller endpoint.
-An `apiurl` override requires a non-blank `apiToken` in both admission and reconciliation.
+The referenced Secret must have a non-blank `apiToken` in both admission and reconciliation.
 
 The referenced Secret's `apiToken` is used as-is and never falls back to the controller token when the Secret exists.
-Without a URL override, an explicitly empty token clears the client token.
 Changing the URL does not migrate existing cloud resources.
 
 ### Admission webhook
@@ -106,8 +105,7 @@ If the referenced Secret exists and its credentials are valid, admission perform
 The referenced Secret may specify a separate `dnsurl`. If `dnsurl` is missing or empty, it falls back to `apiurl`.
 If both URLs are missing or empty, DNS uses the controller endpoint.
 Likewise, `dnsToken` falls back to `apiToken` if it is missing or empty.
-A `dnsurl` requires either a non-empty `dnsToken` or `apiToken` fallback.
-The DNS token fallback is applied whenever a referenced Secret is used, whether or not a URL override is present.
+The resolved DNS token must be non-blank.
 This prevents controller credentials from being paired with an overridden endpoint.
 
 ### Object Storage

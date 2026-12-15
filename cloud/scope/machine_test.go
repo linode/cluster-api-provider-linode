@@ -543,7 +543,7 @@ func TestMachineRemoveCredentialsRefFinalizer(t *testing.T) {
 	}
 }
 
-func TestMachineUsesEmptySecretTokenHashWithoutURL(t *testing.T) {
+func TestMachineRejectsEmptySecretToken(t *testing.T) {
 	t.Parallel()
 
 	ctrl := gomock.NewController(t)
@@ -552,7 +552,6 @@ func TestMachineUsesEmptySecretTokenHashWithoutURL(t *testing.T) {
 	key := client.ObjectKey{Name: "credentials", Namespace: "test"}
 	k8sClient.EXPECT().Get(gomock.Any(), key, gomock.Any()).
 		SetArg(2, corev1.Secret{Data: map[string][]byte{"apiToken": {}}}).Return(nil)
-	linodeClient.EXPECT().SetToken("")
 
 	machineScope := &MachineScope{
 		Client:       k8sClient,
@@ -564,8 +563,8 @@ func TestMachineUsesEmptySecretTokenHashWithoutURL(t *testing.T) {
 			},
 		},
 	}
-	require.NoError(t, machineScope.SetCredentialRefTokenForLinodeClients(t.Context()))
-	assert.Equal(t, GetHash(""), machineScope.TokenHash)
+	require.ErrorContains(t, machineScope.SetCredentialRefTokenForLinodeClients(t.Context()), "failed to configure linode client: token cannot be blank")
+	assert.Equal(t, GetHash("controller-token"), machineScope.TokenHash)
 }
 
 func TestMachineSetCredentialRefTokenForLinodeClients(t *testing.T) {

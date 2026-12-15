@@ -398,11 +398,11 @@ type clusterDNSCredentialTest struct {
 }
 
 func expectResourceCredentialCalls(resourceClient *mock.MockLinodeClient, testCase clusterDNSCredentialTest) {
-	tokenCall := resourceClient.EXPECT().SetToken(string(testCase.data["apiToken"]))
 	if testCase.apiTokenErr {
 		resourceClient.EXPECT().UseURL(gomock.Any()).Times(0)
 		return
 	}
+	tokenCall := resourceClient.EXPECT().SetToken(string(testCase.data["apiToken"]))
 	if testCase.apiURL != "" {
 		resourceClient.EXPECT().UseURL(testCase.apiURL).After(tokenCall).Return(nil, nil)
 	}
@@ -460,6 +460,26 @@ func TestClusterDNSCredentialSelection(t *testing.T) {
 			dnsURL:   "https://dns.example.com",
 		},
 		{
+			name:     "explicit DNS credentials without an API URL",
+			data:     map[string][]byte{"apiToken": []byte("api"), "dnsToken": []byte("dns"), "dnsurl": []byte("https://dns.example.com")},
+			dnsToken: "dns",
+			dnsURL:   "https://dns.example.com",
+		},
+		{
+			name:     "explicit DNS token uses the API URL when DNS URL is omitted",
+			data:     map[string][]byte{"apiToken": []byte("api"), "apiurl": []byte("https://api.example.com"), "dnsToken": []byte("dns")},
+			apiURL:   "https://api.example.com",
+			dnsToken: "dns",
+			dnsURL:   "https://api.example.com",
+		},
+		{
+			name:     "explicit DNS URL takes precedence while DNS token falls back",
+			data:     map[string][]byte{"apiToken": []byte("api"), "apiurl": []byte("https://api.example.com"), "dnsurl": []byte("https://dns.example.com")},
+			apiURL:   "https://api.example.com",
+			dnsToken: "api",
+			dnsURL:   "https://dns.example.com",
+		},
+		{
 			name:     "DNS credentials fall back to API credentials",
 			data:     map[string][]byte{"apiToken": []byte("api"), "apiurl": []byte("https://api.example.com")},
 			apiURL:   "https://api.example.com",
@@ -490,8 +510,9 @@ func TestClusterDNSCredentialSelection(t *testing.T) {
 			dnsToken: "dns",
 		},
 		{
-			name:          "invalid DNS URL",
-			data:          map[string][]byte{"apiToken": []byte("api"), "dnsurl": []byte("relative")},
+			name:          "invalid DNS URL does not fall back to API URL",
+			data:          map[string][]byte{"apiToken": []byte("api"), "apiurl": []byte("https://api.example.com"), "dnsurl": []byte("relative")},
+			apiURL:        "https://api.example.com",
 			dnsToken:      "api",
 			dnsURL:        "relative",
 			dnsURLInvalid: true,
@@ -503,13 +524,12 @@ func TestClusterDNSCredentialSelection(t *testing.T) {
 			apiTokenErr: true,
 		},
 		{
-			name:        "DNS URL requires a DNS or API token",
-			data:        map[string][]byte{"apiToken": {}, "dnsToken": {}, "dnsurl": []byte("https://dns.example.com")},
-			dnsURL:      "https://dns.example.com",
+			name:        "rejects whitespace-only DNS token (no URL override)",
+			data:        map[string][]byte{"apiToken": []byte("api"), "dnsToken": []byte(" ")},
 			dnsTokenErr: true,
 		},
 		{
-			name:        "DNS URL rejects a whitespace-only DNS token",
+			name:        "rejects whitespace-only DNS token (with URL override)",
 			data:        map[string][]byte{"apiToken": []byte("api"), "dnsToken": []byte(" "), "dnsurl": []byte("https://dns.example.com")},
 			dnsURL:      "https://dns.example.com",
 			dnsTokenErr: true,
@@ -533,9 +553,11 @@ func TestClusterDNSCredentialSelection(t *testing.T) {
 			err := clusterScope.SetCredentialRefTokenForLinodeClients(t.Context())
 			switch {
 			case tt.apiTokenErr:
-				require.ErrorContains(t, err, "failed to configure linodeClient with apiurl: token cannot be empty")
-			case tt.dnsTokenErr || tt.dnsURLInvalid:
-				require.ErrorContains(t, err, "failed to configure linode DNS Client with dnsurl")
+				require.ErrorContains(t, err, "failed to configure linode client: token cannot be blank")
+			case tt.dnsTokenErr:
+				require.ErrorContains(t, err, "failed to configure linode DNS Client: failed to configure linode client: token cannot be blank")
+			case tt.dnsURLInvalid:
+				require.ErrorContains(t, err, "failed to configure linode DNS Client: failed to configure linode client: failed to set apiurl: invalid URL")
 			default:
 				require.NoError(t, err)
 			}

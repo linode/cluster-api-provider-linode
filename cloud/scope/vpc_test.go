@@ -65,11 +65,18 @@ func TestVPCResourceClientRouting(t *testing.T) {
 			want: "default:secret-token",
 		},
 		{
-			name: "empty token and URL clears controller token",
+			name: "empty token is rejected without a URL override",
 			data: func(string) map[string][]byte {
 				return map[string][]byte{"apiToken": []byte(""), "apiurl": []byte("")}
 			},
-			want: "default:Bearer",
+			wantErr: "failed to configure linode client: token cannot be blank",
+		},
+		{
+			name: "whitespace-only token is rejected without a URL override",
+			data: func(string) map[string][]byte {
+				return map[string][]byte{"apiToken": []byte(" \t")}
+			},
+			wantErr: "failed to configure linode client: token cannot be blank",
 		},
 		{
 			name: "custom URL and token",
@@ -83,21 +90,21 @@ func TestVPCResourceClientRouting(t *testing.T) {
 			data: func(string) map[string][]byte {
 				return map[string][]byte{"apiToken": []byte("secret-token"), "apiurl": []byte("relative")}
 			},
-			wantErr: "failed to configure linodeClient with apiurl",
+			wantErr: "failed to configure linode client: failed to set apiurl:",
 		},
 		{
 			name: "whitespace-only URL is invalid",
 			data: func(string) map[string][]byte {
 				return map[string][]byte{"apiToken": []byte("secret-token"), "apiurl": []byte(" ")}
 			},
-			wantErr: "failed to configure linodeClient with apiurl",
+			wantErr: "failed to configure linode client: failed to set apiurl:",
 		},
 		{
 			name: "URL override is rejected when token is empty",
 			data: func(url string) map[string][]byte {
 				return map[string][]byte{"apiToken": []byte(""), "apiurl": []byte(url + "/v4beta")}
 			},
-			wantErr: "failed to configure linodeClient with apiurl: token cannot be empty",
+			wantErr: "failed to configure linode client: token cannot be blank",
 		},
 	}
 

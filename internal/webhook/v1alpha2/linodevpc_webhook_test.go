@@ -412,7 +412,8 @@ func TestValidateVPCIPv6Ranges(t *testing.T) {
 }
 
 func TestValidateCreateLinodeVPC(t *testing.T) {
-	t.Parallel()
+	t.Setenv("LINODE_TOKEN", "controller-token")
+	t.Setenv("LINODE_URL", "http://127.0.0.1:1")
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()
 
@@ -513,8 +514,8 @@ func TestValidateCreateLinodeVPCUsesSecretEndpoint(t *testing.T) {
 		wantErr  string
 	}{
 		{name: "Secret token", token: "secret-token", wantAuth: "Bearer secret-token"},
-		{name: "empty Secret token rejects override", wantErr: "failed to configure linodeClient with apiurl: token cannot be empty"},
-		{name: "blank Secret token rejects override", token: " ", wantErr: "failed to configure linodeClient with apiurl: token cannot be empty"},
+		{name: "empty Secret token rejects override", wantErr: "failed to configure linode client: token cannot be blank"},
+		{name: "blank Secret token rejects override", token: " ", wantErr: "failed to configure linode client: token cannot be blank"},
 	}
 
 	for _, tt := range tests {
