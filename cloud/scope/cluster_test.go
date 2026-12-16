@@ -553,10 +553,14 @@ func TestClusterDNSCredentialSelection(t *testing.T) {
 			err := clusterScope.SetCredentialRefTokenForLinodeClients(t.Context())
 			switch {
 			case tt.apiTokenErr:
-				require.ErrorContains(t, err, "failed to configure linode client: token cannot be blank")
+				require.ErrorIs(t, err, ErrBlankLinodeToken)
 			case tt.dnsTokenErr:
+				require.ErrorIs(t, err, ErrConfigureLinodeDNSClient)
+				require.ErrorIs(t, err, ErrBlankLinodeToken)
 				require.ErrorContains(t, err, "failed to configure linode DNS Client: failed to configure linode client: token cannot be blank")
 			case tt.dnsURLInvalid:
+				require.ErrorIs(t, err, ErrConfigureLinodeDNSClient)
+				require.ErrorIs(t, err, ErrSetLinodeAPIURL)
 				require.ErrorContains(t, err, "failed to configure linode DNS Client: failed to configure linode client: failed to set apiurl: invalid URL")
 			default:
 				require.NoError(t, err)
