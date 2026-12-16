@@ -21,6 +21,7 @@ import (
 	"crypto/tls"
 	"fmt"
 	"net"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -58,6 +59,19 @@ var (
 var SkipAPIValidation = false
 
 const longName = "some-really-long-name-that-exceeds-the-63-character-limit-imposed-by-linode"
+
+func TestMain(m *testing.M) {
+	for key, value := range map[string]string{
+		"LINODE_TOKEN": "controller-token",
+		"LINODE_URL":   "http://127.0.0.1:1",
+	} {
+		if err := os.Setenv(key, value); err != nil {
+			_, _ = fmt.Fprintf(os.Stderr, "set %s for webhook tests: %v\n", key, err)
+			os.Exit(1)
+		}
+	}
+	os.Exit(m.Run())
+}
 
 func TestAPIs(t *testing.T) {
 	t.Parallel()

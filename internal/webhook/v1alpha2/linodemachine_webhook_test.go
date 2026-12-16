@@ -298,8 +298,7 @@ func TestValidateLinodeMachine(t *testing.T) {
 }
 
 func TestValidateCreateLinodeMachine(t *testing.T) {
-	t.Setenv("LINODE_TOKEN", "controller-token")
-	t.Setenv("LINODE_URL", "http://127.0.0.1:1")
+	t.Parallel()
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()
 
