@@ -502,10 +502,9 @@ func TestValidateCreateLinodeVPC(t *testing.T) {
 	)
 }
 
-//nolint:paralleltest // t.Setenv cannot be used in a parallel test.
 func TestValidateCreateLinodeVPCUsesSecretEndpoint(t *testing.T) {
-	t.Setenv("LINODE_URL", "http://127.0.0.1:1")
-	t.Setenv("LINODE_TOKEN", "controller-token")
+	t.Parallel()
+
 	tests := []struct {
 		name     string
 		token    string
@@ -519,6 +518,8 @@ func TestValidateCreateLinodeVPCUsesSecretEndpoint(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
 			var contactedEndpoint atomic.Bool
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				contactedEndpoint.Store(true)
