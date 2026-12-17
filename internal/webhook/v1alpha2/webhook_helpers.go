@@ -31,11 +31,14 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation/field"
 
 	"github.com/linode/cluster-api-provider-linode/clients"
+	"github.com/linode/cluster-api-provider-linode/cloud/scope"
 	"github.com/linode/cluster-api-provider-linode/internal/credentials"
 	"github.com/linode/cluster-api-provider-linode/observability/wrappers/linodeclient"
 )
 
 const (
+	useAPIURLFromEndpoint = true
+
 	// defaultClientTimeout is the default timeout for a client Linode API call
 	defaultClientTimeout = time.Second * 10
 	// labelLengthDetailFormat is the error detail template shared by every resource's label length check
@@ -75,12 +78,12 @@ func validateLinodeType(ctx context.Context, linodegoclient clients.LinodeClient
 	return plan, nil
 }
 
-// setupClientWithCredentials configures a Linode client with credentials the LINODE_TOKEN env variable or
-// a secret reference if it is provided
+// setupClientWithCredentials configures a Linode client with the LINODE_TOKEN env variable or
+// a Secret reference. Object Storage admission keeps the controller endpoint.
 // Returns (skipAPIValidation, client) - skipAPIValidation will be true if credentials cannot be found
 // and API validation should be skipped
 func setupClientWithCredentials(ctx context.Context, crClient clients.K8sClient, credRef *corev1.SecretReference,
-	resourceName, namespace string, logger logr.Logger) (bool, clients.LinodeClient, error) {
+	resourceName, namespace string, logger logr.Logger, useSecretEndpoint bool) (bool, clients.LinodeClient, error) {
 	newClient, err := linodego.NewClient(&http.Client{Timeout: defaultClientTimeout})
 	if err != nil {
 		logger.Error(err, "failed to create linode client")
@@ -98,8 +101,13 @@ func setupClientWithCredentials(ctx context.Context, crClient clients.K8sClient,
 	}
 
 	if err == nil {
+		if !useSecretEndpoint {
+			data.URL = ""
+		}
+		if err := scope.ConfigureLinodeClient(linodeClient, data); err != nil {
+			return false, nil, err
+		}
 		logger.Info("creating a verified linode client for create request", "name", resourceName)
-		linodeClient.SetToken(data.Token)
 		return false, linodeClient, nil
 	}
 

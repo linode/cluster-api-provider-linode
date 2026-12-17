@@ -25,7 +25,7 @@ func TestAPICredentialFromSecretRef(t *testing.T) {
 		expectedError string
 	}{
 		{
-			name: "returns API and DNS tokens",
+			name: "returns API and DNS credentials",
 			ref: corev1.SecretReference{
 				Name:      "example",
 				Namespace: "test",
@@ -33,12 +33,16 @@ func TestAPICredentialFromSecretRef(t *testing.T) {
 			secret: corev1.Secret{
 				Data: map[string][]byte{
 					apiTokenSecretKey: []byte("example"),
+					apiURLSecretKey:   []byte("https://api.example.com"),
 					dnsTokenSecretKey: []byte("example-dns"),
+					dnsURLSecretKey:   []byte("https://dns.example.com"),
 				},
 			},
 			expected: CredentialData{
 				Token:    "example",
+				URL:      "https://api.example.com",
 				DNSToken: "example-dns",
+				DNSURL:   "https://dns.example.com",
 			},
 		},
 		{

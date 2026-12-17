@@ -18,10 +18,12 @@ package scope
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -384,18 +386,155 @@ func TestRemoveCredentialsRefFinalizer(t *testing.T) {
 	}
 }
 
-func TestClusterDNSTokenSelection(t *testing.T) {
+type clusterDNSCredentialTest struct {
+	name          string
+	data          map[string][]byte
+	apiURL        string
+	dnsToken      string
+	dnsURL        string
+	dnsURLInvalid bool
+	apiTokenErr   bool
+	dnsTokenErr   bool
+}
+
+func expectResourceCredentialCalls(resourceClient *mock.MockLinodeClient, testCase clusterDNSCredentialTest) {
+	if testCase.apiTokenErr {
+		resourceClient.EXPECT().UseURL(gomock.Any()).Times(0)
+		return
+	}
+	tokenCall := resourceClient.EXPECT().SetToken(string(testCase.data["apiToken"]))
+	if testCase.apiURL != "" {
+		resourceClient.EXPECT().UseURL(testCase.apiURL).After(tokenCall).Return(nil, nil)
+	}
+}
+
+func expectDNSCredentialCalls(dnsClient *mock.MockLinodeClient, testCase clusterDNSCredentialTest) {
+	if testCase.apiTokenErr || testCase.dnsTokenErr {
+		dnsClient.EXPECT().UseURL(gomock.Any()).Times(0)
+		return
+	}
+	if testCase.dnsToken == "" {
+		return
+	}
+	tokenCall := dnsClient.EXPECT().SetToken(testCase.dnsToken)
+	if testCase.dnsURL == "" {
+		return
+	}
+	var useURLErr error
+	if testCase.dnsURLInvalid {
+		useURLErr = errors.New("invalid URL")
+	}
+	dnsClient.EXPECT().UseURL(testCase.dnsURL).After(tokenCall).Return(nil, useURLErr)
+}
+
+func expectClusterCredentialCalls(
+	k8sClient *mock.MockK8sClient,
+	resourceClient, dnsClient *mock.MockLinodeClient,
+	cluster *infrav1alpha2.LinodeCluster,
+	testCase clusterDNSCredentialTest,
+) {
+	if testCase.data == nil {
+		resourceClient.EXPECT().SetToken(gomock.Any()).Times(0)
+		resourceClient.EXPECT().UseURL(gomock.Any()).Times(0)
+		dnsClient.EXPECT().SetToken(gomock.Any()).Times(0)
+		dnsClient.EXPECT().UseURL(gomock.Any()).Times(0)
+		return
+	}
+
+	cluster.Spec.CredentialsRef = &corev1.SecretReference{Name: "credentials", Namespace: "test"}
+	k8sClient.EXPECT().Get(gomock.Any(), client.ObjectKey{Namespace: "test", Name: "credentials"}, gomock.Any()).
+		SetArg(2, corev1.Secret{Data: testCase.data}).Return(nil)
+	expectResourceCredentialCalls(resourceClient, testCase)
+	expectDNSCredentialCalls(dnsClient, testCase)
+}
+
+func TestClusterDNSCredentialSelection(t *testing.T) {
 	t.Parallel()
 
-	for _, tt := range []struct {
-		name     string
-		data     map[string][]byte
-		dnsToken string
-	}{
-		{"explicit DNS token", map[string][]byte{"apiToken": []byte("api"), "dnsToken": []byte("dns")}, "dns"},
-		{"missing DNS token", map[string][]byte{"apiToken": []byte("api")}, "api"},
-		{"empty DNS token", map[string][]byte{"apiToken": []byte("api"), "dnsToken": {}}, "api"},
-		{"no reference", nil, ""},
+	for _, tt := range []clusterDNSCredentialTest{
+		{
+			name:     "explicit DNS credentials",
+			data:     map[string][]byte{"apiToken": []byte("api"), "apiurl": []byte("https://api.example.com"), "dnsToken": []byte("dns"), "dnsurl": []byte("https://dns.example.com")},
+			apiURL:   "https://api.example.com",
+			dnsToken: "dns",
+			dnsURL:   "https://dns.example.com",
+		},
+		{
+			name:     "explicit DNS credentials without an API URL",
+			data:     map[string][]byte{"apiToken": []byte("api"), "dnsToken": []byte("dns"), "dnsurl": []byte("https://dns.example.com")},
+			dnsToken: "dns",
+			dnsURL:   "https://dns.example.com",
+		},
+		{
+			name:     "explicit DNS token uses the API URL when DNS URL is omitted",
+			data:     map[string][]byte{"apiToken": []byte("api"), "apiurl": []byte("https://api.example.com"), "dnsToken": []byte("dns")},
+			apiURL:   "https://api.example.com",
+			dnsToken: "dns",
+			dnsURL:   "https://api.example.com",
+		},
+		{
+			name:     "explicit DNS URL takes precedence while DNS token falls back",
+			data:     map[string][]byte{"apiToken": []byte("api"), "apiurl": []byte("https://api.example.com"), "dnsurl": []byte("https://dns.example.com")},
+			apiURL:   "https://api.example.com",
+			dnsToken: "api",
+			dnsURL:   "https://dns.example.com",
+		},
+		{
+			name:     "DNS credentials fall back to API credentials",
+			data:     map[string][]byte{"apiToken": []byte("api"), "apiurl": []byte("https://api.example.com")},
+			apiURL:   "https://api.example.com",
+			dnsToken: "api",
+			dnsURL:   "https://api.example.com",
+		},
+		{
+			name:     "explicit DNS URL falls back to API token",
+			data:     map[string][]byte{"apiToken": []byte("api"), "dnsurl": []byte("https://dns.example.com")},
+			dnsToken: "api",
+			dnsURL:   "https://dns.example.com",
+		},
+		{
+			name:     "empty DNS credentials fall back to API credentials",
+			data:     map[string][]byte{"apiToken": []byte("api"), "apiurl": []byte("https://api.example.com"), "dnsToken": {}, "dnsurl": {}},
+			apiURL:   "https://api.example.com",
+			dnsToken: "api",
+			dnsURL:   "https://api.example.com",
+		},
+		{
+			name:     "missing DNS token falls back to API token without URL",
+			data:     map[string][]byte{"apiToken": []byte("api")},
+			dnsToken: "api",
+		},
+		{
+			name:     "explicit DNS token without URL keeps controller URL",
+			data:     map[string][]byte{"apiToken": []byte("api"), "dnsToken": []byte("dns")},
+			dnsToken: "dns",
+		},
+		{
+			name:          "invalid DNS URL does not fall back to API URL",
+			data:          map[string][]byte{"apiToken": []byte("api"), "apiurl": []byte("https://api.example.com"), "dnsurl": []byte("relative")},
+			apiURL:        "https://api.example.com",
+			dnsToken:      "api",
+			dnsURL:        "relative",
+			dnsURLInvalid: true,
+		},
+		{
+			name:        "API URL requires an API token",
+			data:        map[string][]byte{"apiToken": {}, "apiurl": []byte("https://api.example.com")},
+			apiURL:      "https://api.example.com",
+			apiTokenErr: true,
+		},
+		{
+			name:        "rejects whitespace-only DNS token (no URL override)",
+			data:        map[string][]byte{"apiToken": []byte("api"), "dnsToken": []byte(" ")},
+			dnsTokenErr: true,
+		},
+		{
+			name:        "rejects whitespace-only DNS token (with URL override)",
+			data:        map[string][]byte{"apiToken": []byte("api"), "dnsToken": []byte(" "), "dnsurl": []byte("https://dns.example.com")},
+			dnsURL:      "https://dns.example.com",
+			dnsTokenErr: true,
+		},
+		{name: "no reference"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
@@ -404,23 +543,28 @@ func TestClusterDNSTokenSelection(t *testing.T) {
 			resourceClient := mock.NewMockLinodeClient(ctrl)
 			dnsClient := mock.NewMockLinodeClient(ctrl)
 			cluster := &infrav1alpha2.LinodeCluster{}
-			if tt.data != nil {
-				cluster.Spec.CredentialsRef = &corev1.SecretReference{Name: "credentials", Namespace: "test"}
-				k8sClient.EXPECT().Get(gomock.Any(), client.ObjectKey{Namespace: "test", Name: "credentials"}, gomock.Any()).
-					SetArg(2, corev1.Secret{Data: tt.data}).Return(nil)
-				resourceClient.EXPECT().SetToken("api")
-				dnsClient.EXPECT().SetToken(tt.dnsToken)
-			} else {
-				resourceClient.EXPECT().SetToken(gomock.Any()).Times(0)
-				dnsClient.EXPECT().SetToken(gomock.Any()).Times(0)
-			}
+			expectClusterCredentialCalls(k8sClient, resourceClient, dnsClient, cluster, tt)
 			clusterScope := &ClusterScope{
 				Client:              k8sClient,
 				LinodeClient:        resourceClient,
 				LinodeDomainsClient: dnsClient,
 				LinodeCluster:       cluster,
 			}
-			assert.NoError(t, clusterScope.SetCredentialRefTokenForLinodeClients(t.Context()))
+			err := clusterScope.SetCredentialRefTokenForLinodeClients(t.Context())
+			switch {
+			case tt.apiTokenErr:
+				require.ErrorIs(t, err, ErrBlankLinodeToken)
+			case tt.dnsTokenErr:
+				require.ErrorIs(t, err, ErrConfigureLinodeDNSClient)
+				require.ErrorIs(t, err, ErrBlankLinodeToken)
+				require.ErrorContains(t, err, "failed to configure linode DNS Client: failed to configure linode client: token cannot be blank")
+			case tt.dnsURLInvalid:
+				require.ErrorIs(t, err, ErrConfigureLinodeDNSClient)
+				require.ErrorIs(t, err, ErrSetLinodeAPIURL)
+				require.ErrorContains(t, err, "failed to configure linode DNS Client: failed to configure linode client: failed to set apiurl: invalid URL")
+			default:
+				require.NoError(t, err)
+			}
 		})
 	}
 }

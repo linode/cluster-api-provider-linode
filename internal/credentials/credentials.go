@@ -11,13 +11,17 @@ import (
 const (
 	// TODO: This key is hard-coded (for now) to match the externally-managed `manager-credentials` Secret.
 	apiTokenSecretKey = "apiToken"
+	apiURLSecretKey   = "apiurl"
 	dnsTokenSecretKey = "dnsToken"
+	dnsURLSecretKey   = "dnsurl"
 )
 
 // CredentialData holds the credentials stored in a Secret.
 type CredentialData struct {
 	Token    string
+	URL      string
 	DNSToken string
+	DNSURL   string
 }
 
 // APICredentialFromSecretRef returns the credential data from a referenced Secret.
@@ -35,7 +39,9 @@ func APICredentialFromSecretRef(ctx context.Context, reader client.Reader, ref c
 
 	return CredentialData{
 		Token:    string(token),
+		URL:      string(secret.Data[apiURLSecretKey]),
 		DNSToken: string(secret.Data[dnsTokenSecretKey]),
+		DNSURL:   string(secret.Data[dnsURLSecretKey]),
 	}, nil
 }
 

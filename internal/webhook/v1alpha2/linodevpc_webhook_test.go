@@ -20,7 +20,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"slices"
+	"sync/atomic"
 	"testing"
 
 	"github.com/linode/linodego/v3"
@@ -497,6 +500,62 @@ func TestValidateCreateLinodeVPC(t *testing.T) {
 			),
 		),
 	)
+}
+
+func TestValidateCreateLinodeVPCUsesSecretEndpoint(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		token    string
+		wantAuth string
+		wantErr  string
+	}{
+		{name: "Secret token", token: "secret-token", wantAuth: "Bearer secret-token"},
+		{name: "empty Secret token rejects override", wantErr: "failed to configure linode client: token cannot be blank"},
+		{name: "blank Secret token rejects override", token: " ", wantErr: "failed to configure linode client: token cannot be blank"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			var contactedEndpoint atomic.Bool
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				contactedEndpoint.Store(true)
+				assert.Equal(t, "/v4beta/regions/us-ord", r.URL.Path)
+				assert.Equal(t, tt.wantAuth, r.Header.Get("Authorization"))
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = fmt.Fprintf(w, `{"id":"us-ord","capabilities":[%q]}`, linodego.CapabilityVPCs)
+			}))
+			t.Cleanup(server.Close)
+
+			k8s := mock.NewMockK8sClient(gomock.NewController(t))
+			key := client.ObjectKey{Name: "credentials", Namespace: "example"}
+			k8s.EXPECT().Get(gomock.Any(), key, gomock.Any()).SetArg(2, corev1.Secret{Data: map[string][]byte{
+				"apiToken": []byte(tt.token),
+				"apiurl":   []byte(server.URL + "/v4beta"),
+			}}).Return(nil)
+			vpc := &infrav1alpha2.LinodeVPC{
+				Name:      "example-vpc",
+				Namespace: key.Namespace,
+				Spec: infrav1alpha2.LinodeVPCSpec{
+					Region:         "us-ord",
+					CredentialsRef: &corev1.SecretReference{Name: key.Name},
+				},
+			}
+
+			validator := &linodeVPCValidator{Client: k8s}
+			_, err := validator.ValidateCreate(t.Context(), vpc)
+			if tt.wantErr != "" {
+				require.EqualError(t, err, tt.wantErr)
+				assert.False(t, contactedEndpoint.Load(), "rejected override contacted the endpoint")
+				return
+			}
+			require.NoError(t, err)
+			assert.True(t, contactedEndpoint.Load(), "accepted override did not contact the endpoint")
+		})
+	}
 }
 
 func TestValidateCreateLinodeVPCWithMissingCredentialsSecret(t *testing.T) {

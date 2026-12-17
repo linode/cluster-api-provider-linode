@@ -992,6 +992,21 @@ func (mr *MockLinodeClientMockRecorder) UpdateVPC(ctx, vpcID, opts any) *gomock.
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UpdateVPC", reflect.TypeOf((*MockLinodeClient)(nil).UpdateVPC), ctx, vpcID, opts)
 }
 
+// UseURL mocks base method.
+func (m *MockLinodeClient) UseURL(apiURL string) (*linodego.Client, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "UseURL", apiURL)
+	ret0, _ := ret[0].(*linodego.Client)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// UseURL indicates an expected call of UseURL.
+func (mr *MockLinodeClientMockRecorder) UseURL(apiURL any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UseURL", reflect.TypeOf((*MockLinodeClient)(nil).UseURL), apiURL)
+}
+
 // MockAkamClient is a mock of AkamClient interface.
 type MockAkamClient struct {
 	ctrl     *gomock.Controller
@@ -2769,4 +2784,43 @@ func (m *MockLinodeTokenClient) SetToken(token string) *linodego.Client {
 func (mr *MockLinodeTokenClientMockRecorder) SetToken(token any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetToken", reflect.TypeOf((*MockLinodeTokenClient)(nil).SetToken), token)
+}
+
+// MockLinodeURLClient is a mock of LinodeURLClient interface.
+type MockLinodeURLClient struct {
+	ctrl     *gomock.Controller
+	recorder *MockLinodeURLClientMockRecorder
+	isgomock struct{}
+}
+
+// MockLinodeURLClientMockRecorder is the mock recorder for MockLinodeURLClient.
+type MockLinodeURLClientMockRecorder struct {
+	mock *MockLinodeURLClient
+}
+
+// NewMockLinodeURLClient creates a new mock instance.
+func NewMockLinodeURLClient(ctrl *gomock.Controller) *MockLinodeURLClient {
+	mock := &MockLinodeURLClient{ctrl: ctrl}
+	mock.recorder = &MockLinodeURLClientMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockLinodeURLClient) EXPECT() *MockLinodeURLClientMockRecorder {
+	return m.recorder
+}
+
+// UseURL mocks base method.
+func (m *MockLinodeURLClient) UseURL(apiURL string) (*linodego.Client, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "UseURL", apiURL)
+	ret0, _ := ret[0].(*linodego.Client)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// UseURL indicates an expected call of UseURL.
+func (mr *MockLinodeURLClientMockRecorder) UseURL(apiURL any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UseURL", reflect.TypeOf((*MockLinodeURLClient)(nil).UseURL), apiURL)
 }
