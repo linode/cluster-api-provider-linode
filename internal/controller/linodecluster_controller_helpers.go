@@ -32,6 +32,13 @@ func addMachineToLB(ctx context.Context, clusterScope *scope.ClusterScope) error
 			logger.Error(err, "Failed to ensure DNS entries")
 			return err
 		}
+		// Mirror the control plane IPs into a headless Service in the management cluster so
+		// operators can resolve the endpoint locally via CoreDNS without waiting for DNS
+		// propagation. The records are inert unless CoreDNS is explicitly configured.
+		if err := services.EnsureDNSHeadlessService(ctx, clusterScope); err != nil {
+			logger.Error(err, "Failed to ensure DNS headless service")
+			return err
+		}
 		return nil
 	}
 	// Reconcile clusters with Spec.Network = {} and ControlPlaneEndpoint.Host externally managed
