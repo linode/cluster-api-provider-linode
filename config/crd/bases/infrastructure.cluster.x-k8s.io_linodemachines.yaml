@@ -2,8 +2,6 @@
 apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
 metadata:
-  annotations:
-    controller-gen.kubebuilder.io/version: v0.20.1
   name: linodemachines.infrastructure.cluster.x-k8s.io
 spec:
   group: infrastructure.cluster.x-k8s.io
@@ -611,6 +609,75 @@ spec:
                               x-kubernetes-list-type: map
                           type: object
                       type: object
+                    rdmaVPC:
+                      description: |-
+                        rdmaVPC attaches this interface entry to an RDMA VPC subnet.
+                        Mutually exclusive with vpc, public and vlan.
+                        firewallID is ignored for rdmaVPC entries
+                        NOTE: RDMA VPC interfaces may not currently be available to all users.
+                      properties:
+                        subnetID:
+                          description: |-
+                            subnetID is the ID of the RDMA VPC subnet to attach.
+                            Use when the subnet ID is known upfront. Mutually exclusive with vpcRef/subnetName.
+                          type: integer
+                        subnetName:
+                          description: |-
+                            subnetName is the label of the subnet within the referenced LinodeVPC.
+                            Required when vpcRef is set.
+                          type: string
+                        vpcRef:
+                          description: |-
+                            vpcRef is a reference to a LinodeVPC resource with vpcType=rdma managed by CAPL.
+                            CAPL resolves the subnet ID at reconcile time using subnetName.
+                            Mutually exclusive with subnetID.
+                          properties:
+                            apiVersion:
+                              description: API version of the referent.
+                              type: string
+                            fieldPath:
+                              description: |-
+                                If referring to a piece of an object instead of an entire object, this string
+                                should contain a valid JSON/Go field access statement, such as desiredState.manifest.containers[2].
+                                For example, if the object reference is to a container within a pod, this would take on a value like:
+                                "spec.containers{name}" (where "name" refers to the name of the container that triggered
+                                the event) or if no container name is specified "spec.containers[2]" (container with
+                                index 2 in this pod). This syntax is chosen only to have some well-defined way of
+                                referencing a part of an object.
+                              type: string
+                            kind:
+                              description: |-
+                                Kind of the referent.
+                                More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+                              type: string
+                            name:
+                              description: |-
+                                Name of the referent.
+                                More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                              type: string
+                            namespace:
+                              description: |-
+                                Namespace of the referent.
+                                More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/namespaces/
+                              type: string
+                            resourceVersion:
+                              description: |-
+                                Specific resourceVersion to which this reference is made, if any.
+                                More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#concurrency-control-and-consistency
+                              type: string
+                            uid:
+                              description: |-
+                                UID of the referent.
+                                More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#uids
+                              type: string
+                          type: object
+                          x-kubernetes-map-type: atomic
+                      type: object
+                      x-kubernetes-validations:
+                      - message: specify either subnetID alone, or both vpcRef and
+                          a non-empty subnetName
+                        rule: (has(self.subnetID) && !has(self.vpcRef)) || (!has(self.subnetID)
+                          && has(self.vpcRef) && self.subnetName != "")
                     vlan:
                       description: vlan is the VLAN interface configuration for the
                         interface.
@@ -745,6 +812,10 @@ spec:
                           type: integer
                       type: object
                   type: object
+                  x-kubernetes-validations:
+                  - message: rdmaVPC is mutually exclusive with vpc, public, and vlan
+                    rule: '!has(self.rdmaVPC) || (!has(self.vpc) && !has(self.public)
+                      && !has(self.vlan))'
                 type: array
                 x-kubernetes-list-type: atomic
                 x-kubernetes-validations:
@@ -792,6 +863,12 @@ spec:
                 required:
                 - size
                 type: object
+              placementGroupID:
+                description: |-
+                  placementGroupID is the ID of an existing placement group to associate with the Linode instance.
+                  It takes precedence over placementGroupRef when both are set.
+                minimum: 1
+                type: integer
               placementGroupRef:
                 description: placementGroupRef is a reference to a placement group
                   object. This makes the linode to be launched in that specific group.
@@ -1072,6 +1149,18 @@ spec:
                   can be added as events to the Machine object and/or logged in the
                   controller's output.
                 type: string
+              initialization:
+                description: |-
+                  initialization provides observations of the LinodeMachine initialization process.
+                  NOTE: Fields in this struct are part of the Cluster API contract and are used to orchestrate initial Cluster provisioning.
+                minProperties: 1
+                properties:
+                  provisioned:
+                    description: |-
+                      provisioned is true when the infrastructure provider reports that the Machine's infrastructure is fully provisioned.
+                      NOTE: this field is part of the Cluster API contract, and it is used to orchestrate initial Cluster provisioning.
+                    type: boolean
+                type: object
               instanceState:
                 description: instanceState is the state of the Linode instance for
                   this machine.

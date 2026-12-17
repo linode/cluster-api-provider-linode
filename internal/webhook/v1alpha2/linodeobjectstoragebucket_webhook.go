@@ -20,7 +20,7 @@ import (
 	"context"
 	"slices"
 
-	"github.com/linode/linodego"
+	"github.com/linode/linodego/v3"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/validation/field"
@@ -35,6 +35,13 @@ import (
 
 // log is for logging in this package.
 var linodeobjectstoragebucketlog = logf.Log.WithName("linodeobjectstoragebucket-resource")
+
+const (
+	// minLinodeObjectStorageBucketLabelLength is the minimum length for a Linode Object Storage bucket label
+	minLinodeObjectStorageBucketLabelLength = 3
+	// maxLinodeObjectStorageBucketLabelLength is the maximum length for a Linode Object Storage bucket label
+	maxLinodeObjectStorageBucketLabelLength = 63
+)
 
 // SetupLinodeObjectStorageBucketWebhookWithManager registers the webhook for LinodeObjectStorageBucket in the manager.
 func SetupLinodeObjectStorageBucketWebhookWithManager(mgr ctrl.Manager) error {
@@ -53,13 +60,20 @@ type LinodeObjectStorageBucketCustomValidator struct {
 // ValidateCreate implements webhook.CustomValidator so a webhook will be registered for the type LinodeObjectStorageBucket.
 func (v *LinodeObjectStorageBucketCustomValidator) ValidateCreate(ctx context.Context, bucket *infrav1alpha2.LinodeObjectStorageBucket) (admission.Warnings, error) {
 	linodeobjectstoragebucketlog.Info("validate create", "name", bucket.Name)
-	skipAPIValidation, linodeClient := setupClientWithCredentials(ctx, v.Client, bucket.Spec.CredentialsRef,
-		bucket.Name, bucket.GetNamespace(), linodemachinelog)
+	// Reject invalid names before building a client or making any Linode API calls.
+	if err := validateLabelLength(bucket.GetName(), minLinodeObjectStorageBucketLabelLength, maxLinodeObjectStorageBucketLabelLength, field.NewPath("metadata").Child("name")); err != nil {
+		return nil, apierrors.NewInvalid(
+			schema.GroupKind{Group: infrav1alpha2.GroupVersion.Group, Kind: "LinodeObjectStorageBucket"},
+			bucket.Name, field.ErrorList{err})
+	}
+
+	skipAPIValidation, linodeClient, err := setupClientWithCredentials(ctx, v.Client, bucket.Spec.CredentialsRef,
+		bucket.Name, bucket.GetNamespace(), linodemachinelog, !useAPIURLFromEndpoint)
+	if err != nil {
+		return admission.Warnings{}, err
+	}
 
 	var errs field.ErrorList
-	if err := validateLabelLength(bucket.GetName(), field.NewPath("metadata").Child("name")); err != nil {
-		errs = append(errs, err)
-	}
 	if err := v.validateLinodeObjectStorageBucketSpec(ctx, bucket, linodeClient, skipAPIValidation); err != nil {
 		errs = slices.Concat(errs, err)
 	}
@@ -68,7 +82,7 @@ func (v *LinodeObjectStorageBucketCustomValidator) ValidateCreate(ctx context.Co
 		return nil, nil
 	}
 	return nil, apierrors.NewInvalid(
-		schema.GroupKind{Group: "infrastructure.cluster.x-k8s.io", Kind: "LinodeObjectStorageBucket"},
+		schema.GroupKind{Group: infrav1alpha2.GroupVersion.Group, Kind: "LinodeObjectStorageBucket"},
 		bucket.Name, errs)
 }
 

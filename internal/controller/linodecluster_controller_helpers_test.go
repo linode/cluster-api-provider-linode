@@ -9,7 +9,7 @@ import (
 	"github.com/akamai/AkamaiOPEN-edgegrid-golang/v12/pkg/dns"
 	"github.com/go-logr/logr"
 	"github.com/go-logr/logr/testr"
-	"github.com/linode/linodego"
+	"github.com/linode/linodego/v3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
@@ -378,8 +378,8 @@ func TestAddMachineToLB(t *testing.T) {
 					Spec: infrav1alpha2.LinodeClusterSpec{
 						Network: infrav1alpha2.NetworkSpec{
 							LoadBalancerType:              lbTypeNB,
-							NodeBalancerID:                util.Pointer(12345),
-							ApiserverNodeBalancerConfigID: util.Pointer(67890),
+							NodeBalancerID:                new(12345),
+							ApiserverNodeBalancerConfigID: new(67890),
 						},
 					},
 				},
@@ -406,8 +406,8 @@ func TestAddMachineToLB(t *testing.T) {
 					Spec: infrav1alpha2.LinodeClusterSpec{
 						Network: infrav1alpha2.NetworkSpec{
 							LoadBalancerType:              lbTypeNB,
-							NodeBalancerID:                util.Pointer(12345),
-							ApiserverNodeBalancerConfigID: util.Pointer(67890),
+							NodeBalancerID:                new(12345),
+							ApiserverNodeBalancerConfigID: new(67890),
 						},
 					},
 				},
@@ -573,6 +573,9 @@ func TestAddMachineToLB(t *testing.T) {
 				}
 				mockK8sClient.EXPECT().Get(gomock.Any(), client.ObjectKey{Name: "test-machine-1", Namespace: defaultNamespace}, gomock.Any(), gomock.Any()).Return(nil).Times(1)
 				mockK8sClient.EXPECT().Get(gomock.Any(), client.ObjectKey{Name: "test-machine-2", Namespace: defaultNamespace}, gomock.Any(), gomock.Any()).Return(nil).Times(1)
+				// stale entries are reconciled before requeueing for the pending machine
+				mockDNSClient.EXPECT().GetRecord(gomock.Any(), gomock.Any()).Return(nil, fmt.Errorf("Not Found")).AnyTimes()
+				mockDNSClient.EXPECT().CreateRecord(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
 			},
 			expectedError:       true,
 			expectedErrorString: util.ErrReconcileAgain.Error(),

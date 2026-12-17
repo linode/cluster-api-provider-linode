@@ -3,22 +3,91 @@ package services
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/akamai/AkamaiOPEN-edgegrid-golang/v12/pkg/dns"
-	"github.com/linode/linodego"
+	"github.com/linode/linodego/v3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/utils/ptr"
+	bootstrapv1 "sigs.k8s.io/cluster-api/api/bootstrap/kubeadm/v1beta2"
+	kcpv1beta2 "sigs.k8s.io/cluster-api/api/controlplane/kubeadm/v1beta2"
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	infrav1alpha2 "github.com/linode/cluster-api-provider-linode/api/v1alpha2"
 	"github.com/linode/cluster-api-provider-linode/cloud/scope"
 	"github.com/linode/cluster-api-provider-linode/mock"
+	"github.com/linode/cluster-api-provider-linode/util"
 )
+
+var unhealthyStatus = &clusterv1.MachineStatus{
+	Conditions: []metav1.Condition{
+		{
+			Type:   kcpv1beta2.KubeadmControlPlaneMachineAPIServerPodHealthyCondition,
+			Status: metav1.ConditionTrue,
+		},
+		{
+			Type:   kcpv1beta2.KubeadmControlPlaneMachineControllerManagerPodHealthyCondition,
+			Status: metav1.ConditionTrue,
+		},
+		{
+			Type:   kcpv1beta2.KubeadmControlPlaneMachineSchedulerPodHealthyCondition,
+			Status: metav1.ConditionTrue,
+		},
+		{
+			Type:   kcpv1beta2.KubeadmControlPlaneMachineEtcdPodHealthyCondition,
+			Status: metav1.ConditionTrue,
+		},
+		{
+			Type:   kcpv1beta2.KubeadmControlPlaneMachineEtcdMemberHealthyCondition,
+			Status: metav1.ConditionFalse,
+		},
+		{
+			Type:   clusterv1.ReadyCondition,
+			Status: metav1.ConditionTrue,
+		},
+	},
+}
+
+func TestResetAkamaiRecordSkipsUpdateWhenTargetsAreUnchanged(t *testing.T) {
+	t.Parallel()
+
+	ctrl := gomock.NewController(t)
+	mockAkamClient := mock.NewMockAkamClient(ctrl)
+	mockAkamClient.EXPECT().UpdateRecord(gomock.Any(), gomock.Any()).Times(0)
+	clusterScope := &scope.ClusterScope{
+		AkamaiDomainsClient: mockAkamClient,
+	}
+	record := &dns.GetRecordResponse{
+		Name:       "test-machine",
+		RecordType: "A",
+		Target:     []string{"10.10.10.10"},
+	}
+
+	require.NoError(t, resetAkamaiRecord(
+		t.Context(),
+		clusterScope,
+		record,
+		[]string{"10.10.10.10"},
+		"akafn.com",
+	))
+
+	record = &dns.GetRecordResponse{
+		Name:       "test-machine",
+		RecordType: "AAAA",
+		Target:     []string{"fd00::"},
+	}
+	require.NoError(t, resetAkamaiRecord(
+		t.Context(),
+		clusterScope,
+		record,
+		[]string{"fd00::"},
+		"akafn.com",
+	))
+}
 
 func TestAddIPToEdgeDNS(t *testing.T) {
 	t.Parallel()
@@ -68,8 +137,8 @@ func TestAddIPToEdgeDNS(t *testing.T) {
 								},
 							},
 							Spec: infrav1alpha2.LinodeMachineSpec{
-								ProviderID: ptr.To("linode://123"),
-								InstanceID: ptr.To(123),
+								ProviderID: new("linode://123"),
+								InstanceID: new(123),
 							},
 							Status: infrav1alpha2.LinodeMachineStatus{
 								Addresses: []clusterv1.MachineAddress{
@@ -93,7 +162,127 @@ func TestAddIPToEdgeDNS(t *testing.T) {
 			},
 			expectedError: nil,
 			expectK8sClient: func(mockK8sClient *mock.MockK8sClient) {
-				mockCAPIMachine(mockK8sClient)
+				mockCAPIMachine(mockK8sClient, nil, nil)
+			},
+		},
+		{
+			name: "Failure if Machine control plane components are unhealthy (etcd)",
+			clusterScope: &scope.ClusterScope{
+				Cluster: &clusterv1.Cluster{
+					ObjectMeta: metav1.ObjectMeta{
+						Name: "test-cluster",
+						UID:  "test-uid",
+					},
+				},
+				LinodeCluster: &infrav1alpha2.LinodeCluster{
+					ObjectMeta: metav1.ObjectMeta{
+						Name: "test-cluster",
+						UID:  "test-uid",
+					},
+					Spec: infrav1alpha2.LinodeClusterSpec{
+						Network: infrav1alpha2.NetworkSpec{
+							LoadBalancerType:    "dns",
+							DNSRootDomain:       "akafn.com",
+							DNSUniqueIdentifier: "test-hash",
+							DNSProvider:         "akamai",
+						},
+					},
+				},
+				LinodeMachines: infrav1alpha2.LinodeMachineList{
+					Items: []infrav1alpha2.LinodeMachine{
+						{
+							ObjectMeta: metav1.ObjectMeta{
+								Name: "test-machine",
+								UID:  "test-uid",
+								OwnerReferences: []metav1.OwnerReference{
+									{
+										APIVersion: clusterv1.GroupVersion.String(),
+										Kind:       "Machine",
+										Name:       "test-machine",
+										UID:        "test-uid",
+									},
+								},
+							},
+							Spec: infrav1alpha2.LinodeMachineSpec{
+								ProviderID: new("linode://123"),
+								InstanceID: new(123),
+							},
+							Status: infrav1alpha2.LinodeMachineStatus{
+								Addresses: []clusterv1.MachineAddress{
+									{
+										Type:    "ExternalIP",
+										Address: "10.10.10.10",
+									},
+									{
+										Type:    "ExternalIP",
+										Address: "fd00::",
+									},
+								},
+							},
+						},
+						{
+							ObjectMeta: metav1.ObjectMeta{
+								Name: "test-machine",
+								UID:  "test-uid",
+								OwnerReferences: []metav1.OwnerReference{
+									{
+										APIVersion: clusterv1.GroupVersion.String(),
+										Kind:       "Machine",
+										Name:       "test-machine",
+										UID:        "test-uid",
+									},
+								},
+							},
+							Spec: infrav1alpha2.LinodeMachineSpec{
+								ProviderID: new("linode://123"),
+								InstanceID: new(123),
+							},
+							Status: infrav1alpha2.LinodeMachineStatus{
+								Addresses: []clusterv1.MachineAddress{
+									{
+										Type:    "ExternalIP",
+										Address: "10.10.10.10",
+									},
+									{
+										Type:    "ExternalIP",
+										Address: "fd00::",
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+			expects: func(mockClient *mock.MockAkamClient) {
+				mockClient.EXPECT().GetRecord(gomock.Any(), gomock.Any()).Return(nil, fmt.Errorf("Not Found")).AnyTimes()
+				// the first machine is always published; the pending one only requeues
+				mockClient.EXPECT().CreateRecord(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
+			},
+			expectedError: util.ErrReconcileAgain,
+			expectK8sClient: func(mockK8sClient *mock.MockK8sClient) {
+				machineOwnerReferences := []metav1.OwnerReference{{
+					APIVersion: kcpv1beta2.GroupVersion.String(),
+					Kind:       "KubeadmControlPlane",
+					Name:       "test-cluster-cp",
+					UID:        "test-kcp-uid",
+					Controller: new(true),
+				}}
+				machineStatus := unhealthyStatus
+				mockCAPIMachine(mockK8sClient, machineOwnerReferences, machineStatus)
+				kcp := &kcpv1beta2.KubeadmControlPlane{
+					ObjectMeta: metav1.ObjectMeta{
+						Name: "test-cluster-cp",
+						UID:  "test-kcp-uid",
+					},
+					Spec: kcpv1beta2.KubeadmControlPlaneSpec{
+						KubeadmConfigSpec: bootstrapv1.KubeadmConfigSpec{
+							ClusterConfiguration: bootstrapv1.ClusterConfiguration{
+								Etcd: bootstrapv1.Etcd{},
+							},
+						},
+					},
+				}
+				mockK8sClient.EXPECT().Get(gomock.Any(), client.ObjectKey{Namespace: "default", Name: "test-cluster-cp"}, kcp).Return(nil).AnyTimes()
 			},
 		},
 		{
@@ -135,8 +324,8 @@ func TestAddIPToEdgeDNS(t *testing.T) {
 								},
 							},
 							Spec: infrav1alpha2.LinodeMachineSpec{
-								ProviderID: ptr.To("linode://123"),
-								InstanceID: ptr.To(123),
+								ProviderID: new("linode://123"),
+								InstanceID: new(123),
 							},
 							Status: infrav1alpha2.LinodeMachineStatus{
 								Addresses: []clusterv1.MachineAddress{
@@ -160,7 +349,7 @@ func TestAddIPToEdgeDNS(t *testing.T) {
 			},
 			expectedError: fmt.Errorf("create record failed"),
 			expectK8sClient: func(mockK8sClient *mock.MockK8sClient) {
-				mockCAPIMachine(mockK8sClient)
+				mockCAPIMachine(mockK8sClient, nil, nil)
 			},
 		},
 	}
@@ -172,9 +361,9 @@ func TestAddIPToEdgeDNS(t *testing.T) {
 			ctrl := gomock.NewController(t)
 			defer ctrl.Finish()
 
-			MockAkamClient := mock.NewMockAkamClient(ctrl)
-			testcase.clusterScope.AkamaiDomainsClient = MockAkamClient
-			testcase.expects(MockAkamClient)
+			mockAkamClient := mock.NewMockAkamClient(ctrl)
+			testcase.clusterScope.AkamaiDomainsClient = mockAkamClient
+			testcase.expects(mockAkamClient)
 
 			MockK8sClient := mock.NewMockK8sClient(ctrl)
 			testcase.clusterScope.Client = MockK8sClient
@@ -184,7 +373,15 @@ func TestAddIPToEdgeDNS(t *testing.T) {
 			if testcase.expectedError != nil {
 				require.ErrorContains(t, err, testcase.expectedError.Error())
 			} else {
-				assert.NoError(t, err)
+				require.NoError(t, err)
+			}
+			if testcase.name == "Failure if Machine control plane components are unhealthy (etcd)" {
+				// set everything to healthy and make sure it succeeds
+				for i := range unhealthyStatus.Conditions {
+					unhealthyStatus.Conditions[i].Status = metav1.ConditionTrue
+				}
+				mockAkamClient.EXPECT().CreateRecord(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
+				require.NoError(t, EnsureDNSEntries(t.Context(), testcase.clusterScope, "create"))
 			}
 		})
 	}
@@ -240,8 +437,8 @@ func TestRemoveIPFromEdgeDNS(t *testing.T) {
 								},
 							},
 							Spec: infrav1alpha2.LinodeMachineSpec{
-								ProviderID: ptr.To("linode://123"),
-								InstanceID: ptr.To(123),
+								ProviderID: new("linode://123"),
+								InstanceID: new(123),
 							},
 							Status: infrav1alpha2.LinodeMachineStatus{
 								Addresses: []clusterv1.MachineAddress{
@@ -273,7 +470,7 @@ func TestRemoveIPFromEdgeDNS(t *testing.T) {
 			expectedError: nil,
 			expectedList:  []string{"10.10.10.10", "10.10.10.12"},
 			expectK8sClient: func(mockK8sClient *mock.MockK8sClient) {
-				mockCAPIMachine(mockK8sClient)
+				mockCAPIMachine(mockK8sClient, nil, nil)
 			},
 		},
 		{
@@ -315,8 +512,8 @@ func TestRemoveIPFromEdgeDNS(t *testing.T) {
 								},
 							},
 							Spec: infrav1alpha2.LinodeMachineSpec{
-								ProviderID: ptr.To("linode://123"),
-								InstanceID: ptr.To(123),
+								ProviderID: new("linode://123"),
+								InstanceID: new(123),
 							},
 							Status: infrav1alpha2.LinodeMachineStatus{
 								Addresses: []clusterv1.MachineAddress{
@@ -342,7 +539,7 @@ func TestRemoveIPFromEdgeDNS(t *testing.T) {
 			expectedError: fmt.Errorf("API Down"),
 			expectedList:  []string{"10.10.10.10", "10.10.10.12"},
 			expectK8sClient: func(mockK8sClient *mock.MockK8sClient) {
-				mockCAPIMachine(mockK8sClient)
+				mockCAPIMachine(mockK8sClient, nil, nil)
 			},
 		},
 	}
@@ -419,8 +616,8 @@ func TestAddIPToDNS(t *testing.T) {
 								},
 							},
 							Spec: infrav1alpha2.LinodeMachineSpec{
-								ProviderID: ptr.To("linode://123"),
-								InstanceID: ptr.To(123),
+								ProviderID: new("linode://123"),
+								InstanceID: new(123),
 							},
 							Status: infrav1alpha2.LinodeMachineStatus{
 								Addresses: []clusterv1.MachineAddress{
@@ -446,8 +643,8 @@ func TestAddIPToDNS(t *testing.T) {
 								},
 							},
 							Spec: infrav1alpha2.LinodeMachineSpec{
-								ProviderID: ptr.To("linode://456"),
-								InstanceID: ptr.To(456),
+								ProviderID: new("linode://456"),
+								InstanceID: new(456),
 							},
 							Status: infrav1alpha2.LinodeMachineStatus{
 								Addresses: []clusterv1.MachineAddress{
@@ -473,8 +670,8 @@ func TestAddIPToDNS(t *testing.T) {
 								},
 							},
 							Spec: infrav1alpha2.LinodeMachineSpec{
-								ProviderID: ptr.To("linode://4567"),
-								InstanceID: ptr.To(456),
+								ProviderID: new("linode://4567"),
+								InstanceID: new(456),
 							},
 							Status: infrav1alpha2.LinodeMachineStatus{
 								Addresses: []clusterv1.MachineAddress{
@@ -612,8 +809,8 @@ func TestAddIPToDNS(t *testing.T) {
 								},
 							},
 							Spec: infrav1alpha2.LinodeMachineSpec{
-								ProviderID: ptr.To("linode://123"),
-								InstanceID: ptr.To(123),
+								ProviderID: new("linode://123"),
+								InstanceID: new(123),
 							},
 							Status: infrav1alpha2.LinodeMachineStatus{
 								Addresses: []clusterv1.MachineAddress{
@@ -648,7 +845,7 @@ func TestAddIPToDNS(t *testing.T) {
 			},
 			expectedError: nil,
 			expectK8sClient: func(mockK8sClient *mock.MockK8sClient) {
-				mockCAPIMachine(mockK8sClient)
+				mockCAPIMachine(mockK8sClient, nil, nil)
 			},
 		},
 		{
@@ -690,8 +887,8 @@ func TestAddIPToDNS(t *testing.T) {
 								},
 							},
 							Spec: infrav1alpha2.LinodeMachineSpec{
-								ProviderID: ptr.To("linode://123"),
-								InstanceID: ptr.To(123),
+								ProviderID: new("linode://123"),
+								InstanceID: new(123),
 							},
 							Status: infrav1alpha2.LinodeMachineStatus{
 								Addresses: []clusterv1.MachineAddress{
@@ -726,7 +923,7 @@ func TestAddIPToDNS(t *testing.T) {
 			},
 			expectedError: nil,
 			expectK8sClient: func(mockK8sClient *mock.MockK8sClient) {
-				mockCAPIMachine(mockK8sClient)
+				mockCAPIMachine(mockK8sClient, nil, nil)
 			},
 		},
 		{
@@ -767,8 +964,8 @@ func TestAddIPToDNS(t *testing.T) {
 								},
 							},
 							Spec: infrav1alpha2.LinodeMachineSpec{
-								ProviderID: ptr.To("linode://123"),
-								InstanceID: ptr.To(123),
+								ProviderID: new("linode://123"),
+								InstanceID: new(123),
 							},
 							Status: infrav1alpha2.LinodeMachineStatus{
 								Addresses: []clusterv1.MachineAddress{
@@ -798,7 +995,7 @@ func TestAddIPToDNS(t *testing.T) {
 			},
 			expectedError: fmt.Errorf("failed to create domain record of type A"),
 			expectK8sClient: func(mockK8sClient *mock.MockK8sClient) {
-				mockCAPIMachine(mockK8sClient)
+				mockCAPIMachine(mockK8sClient, nil, nil)
 			},
 		},
 		{
@@ -839,8 +1036,8 @@ func TestAddIPToDNS(t *testing.T) {
 								},
 							},
 							Spec: infrav1alpha2.LinodeMachineSpec{
-								ProviderID: ptr.To("linode://123"),
-								InstanceID: ptr.To(123),
+								ProviderID: new("linode://123"),
+								InstanceID: new(123),
 							},
 							Status: infrav1alpha2.LinodeMachineStatus{
 								Addresses: []clusterv1.MachineAddress{
@@ -877,7 +1074,7 @@ func TestAddIPToDNS(t *testing.T) {
 			},
 			expectedError: nil,
 			expectK8sClient: func(mockK8sClient *mock.MockK8sClient) {
-				mockCAPIMachine(mockK8sClient)
+				mockCAPIMachine(mockK8sClient, nil, nil)
 			},
 		},
 		{
@@ -918,8 +1115,8 @@ func TestAddIPToDNS(t *testing.T) {
 								},
 							},
 							Spec: infrav1alpha2.LinodeMachineSpec{
-								ProviderID: ptr.To("linode://123"),
-								InstanceID: ptr.To(123),
+								ProviderID: new("linode://123"),
+								InstanceID: new(123),
 							},
 							Status: infrav1alpha2.LinodeMachineStatus{
 								Addresses: []clusterv1.MachineAddress{
@@ -948,7 +1145,7 @@ func TestAddIPToDNS(t *testing.T) {
 			},
 			expectedError: fmt.Errorf("api error"),
 			expectK8sClient: func(mockK8sClient *mock.MockK8sClient) {
-				mockCAPIMachine(mockK8sClient)
+				mockCAPIMachine(mockK8sClient, nil, nil)
 			},
 		},
 		{
@@ -989,8 +1186,8 @@ func TestAddIPToDNS(t *testing.T) {
 								},
 							},
 							Spec: infrav1alpha2.LinodeMachineSpec{
-								ProviderID: ptr.To("linode://123"),
-								InstanceID: ptr.To(123),
+								ProviderID: new("linode://123"),
+								InstanceID: new(123),
 							},
 							Status: infrav1alpha2.LinodeMachineStatus{
 								Addresses: nil,
@@ -1018,7 +1215,7 @@ func TestAddIPToDNS(t *testing.T) {
 			},
 			expectedError: nil,
 			expectK8sClient: func(mockK8sClient *mock.MockK8sClient) {
-				mockCAPIMachine(mockK8sClient)
+				mockCAPIMachine(mockK8sClient, nil, nil)
 			},
 		},
 		{
@@ -1059,8 +1256,8 @@ func TestAddIPToDNS(t *testing.T) {
 								},
 							},
 							Spec: infrav1alpha2.LinodeMachineSpec{
-								ProviderID: ptr.To("linode://123"),
-								InstanceID: ptr.To(123),
+								ProviderID: new("linode://123"),
+								InstanceID: new(123),
 							},
 							Status: infrav1alpha2.LinodeMachineStatus{
 								Addresses: []clusterv1.MachineAddress{
@@ -1088,7 +1285,7 @@ func TestAddIPToDNS(t *testing.T) {
 			},
 			expectedError: fmt.Errorf("domain lkedevs.net not found in list of domains owned by this account"),
 			expectK8sClient: func(mockK8sClient *mock.MockK8sClient) {
-				mockCAPIMachine(mockK8sClient)
+				mockCAPIMachine(mockK8sClient, nil, nil)
 			},
 		},
 	}
@@ -1119,6 +1316,136 @@ func TestAddIPToDNS(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestEnsureLinodeDNSDeletesRecordForDeletingCAPIMachine(t *testing.T) {
+	t.Parallel()
+
+	clusterScope := &scope.ClusterScope{
+		Cluster: &clusterv1.Cluster{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: "test-cluster",
+				UID:  "test-uid",
+			},
+		},
+		LinodeCluster: &infrav1alpha2.LinodeCluster{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: "test-cluster",
+				UID:  "test-uid",
+			},
+			Spec: infrav1alpha2.LinodeClusterSpec{
+				Network: infrav1alpha2.NetworkSpec{
+					LoadBalancerType:    "dns",
+					DNSRootDomain:       "lkedevs.net",
+					DNSUniqueIdentifier: "test-hash",
+				},
+			},
+		},
+		LinodeMachines: infrav1alpha2.LinodeMachineList{
+			Items: []infrav1alpha2.LinodeMachine{
+				{
+					ObjectMeta: metav1.ObjectMeta{
+						Name: "deleting-machine",
+						OwnerReferences: []metav1.OwnerReference{{
+							APIVersion: "cluster.x-k8s.io/v1beta1",
+							Kind:       "Machine",
+							Name:       "deleting-machine",
+							UID:        "deleting-machine-uid",
+						}},
+					},
+					Status: infrav1alpha2.LinodeMachineStatus{
+						Addresses: []clusterv1.MachineAddress{{
+							Type:    clusterv1.MachineExternalIP,
+							Address: "10.10.10.10",
+						}},
+					},
+				},
+				{
+					ObjectMeta: metav1.ObjectMeta{
+						Name: "active-machine",
+						OwnerReferences: []metav1.OwnerReference{{
+							APIVersion: "cluster.x-k8s.io/v1beta1",
+							Kind:       "Machine",
+							Name:       "active-machine",
+							UID:        "active-machine-uid",
+						}},
+					},
+					Status: infrav1alpha2.LinodeMachineStatus{
+						Addresses: []clusterv1.MachineAddress{{
+							Type:    clusterv1.MachineExternalIP,
+							Address: "10.20.20.20",
+						}},
+					},
+				},
+			},
+		},
+	}
+
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	mockDNSClient := mock.NewMockLinodeClient(ctrl)
+	clusterScope.LinodeDomainsClient = mockDNSClient
+	mockDNSClient.EXPECT().ListDomains(gomock.Any(), gomock.Any()).Return([]linodego.Domain{{
+		ID:     1,
+		Domain: "lkedevs.net",
+	}}, nil)
+	mockDNSClient.EXPECT().ListDomainRecords(gomock.Any(), 1, gomock.Any()).DoAndReturn(
+		func(_ context.Context, _ int, opts *linodego.ListOptions) ([]linodego.DomainRecord, error) {
+			if strings.Contains(opts.Filter, `"name":"test-cluster-test-hash"`) && !strings.Contains(opts.Filter, `"target"`) {
+				return []linodego.DomainRecord{
+					{
+						ID:     100,
+						Type:   linodego.RecordTypeA,
+						Name:   "test-cluster-test-hash",
+						Target: "10.10.10.10",
+					},
+					{
+						ID:     101,
+						Type:   linodego.RecordTypeA,
+						Name:   "test-cluster-test-hash",
+						Target: "10.20.20.20",
+					},
+					{
+						ID:     102,
+						Type:   linodego.RecordTypeTXT,
+						Name:   "test-cluster-test-hash",
+						Target: "test-cluster",
+					},
+				}, nil
+			}
+			return []linodego.DomainRecord{{ID: 101}}, nil
+		}).AnyTimes()
+	mockDNSClient.EXPECT().DeleteDomainRecord(gomock.Any(), 1, 100).Return(nil)
+
+	mockK8sClient := mock.NewMockK8sClient(ctrl)
+	clusterScope.Client = mockK8sClient
+	mockK8sClient.EXPECT().Scheme().Return(nil).AnyTimes()
+	mockK8sClient.EXPECT().Get(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
+		func(_ context.Context, key client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
+			machine, ok := obj.(*clusterv1.Machine)
+			if !ok {
+				return nil
+			}
+
+			machine.Name = key.Name
+			machine.Namespace = key.Namespace
+			switch key.Name {
+			case "deleting-machine":
+				deletionTime := metav1.Now()
+				machine.DeletionTimestamp = &deletionTime
+				machine.UID = "deleting-machine-uid"
+			case "active-machine":
+				machine.UID = "active-machine-uid"
+				machine.Status.Conditions = []metav1.Condition{{
+					Type:   clusterv1.ReadyCondition,
+					Status: metav1.ConditionTrue,
+				}}
+			}
+			return nil
+		}).AnyTimes()
+
+	require.NoError(t, EnsureDNSEntries(t.Context(), clusterScope, "create"))
 }
 
 func TestDeleteIPFromDNS(t *testing.T) {
@@ -1168,8 +1495,8 @@ func TestDeleteIPFromDNS(t *testing.T) {
 								},
 							},
 							Spec: infrav1alpha2.LinodeMachineSpec{
-								ProviderID: ptr.To("linode://123"),
-								InstanceID: ptr.To(123),
+								ProviderID: new("linode://123"),
+								InstanceID: new(123),
 							},
 							Status: infrav1alpha2.LinodeMachineStatus{
 								Addresses: []clusterv1.MachineAddress{
@@ -1206,7 +1533,7 @@ func TestDeleteIPFromDNS(t *testing.T) {
 			},
 			expectedError: nil,
 			expectK8sClient: func(mockK8sClient *mock.MockK8sClient) {
-				mockCAPIMachine(mockK8sClient)
+				mockCAPIMachine(mockK8sClient, nil, nil)
 			},
 		},
 		{
@@ -1247,8 +1574,8 @@ func TestDeleteIPFromDNS(t *testing.T) {
 								},
 							},
 							Spec: infrav1alpha2.LinodeMachineSpec{
-								ProviderID: ptr.To("linode://123"),
-								InstanceID: ptr.To(123),
+								ProviderID: new("linode://123"),
+								InstanceID: new(123),
 							},
 							Status: infrav1alpha2.LinodeMachineStatus{
 								Addresses: []clusterv1.MachineAddress{
@@ -1285,7 +1612,7 @@ func TestDeleteIPFromDNS(t *testing.T) {
 			},
 			expectedError: fmt.Errorf("failed to delete record"),
 			expectK8sClient: func(mockK8sClient *mock.MockK8sClient) {
-				mockCAPIMachine(mockK8sClient)
+				mockCAPIMachine(mockK8sClient, nil, nil)
 			},
 		},
 		{
@@ -1330,7 +1657,7 @@ func TestDeleteIPFromDNS(t *testing.T) {
 			},
 			expectedError: nil,
 			expectK8sClient: func(mockK8sClient *mock.MockK8sClient) {
-				mockCAPIMachine(mockK8sClient)
+				mockCAPIMachine(mockK8sClient, nil, nil)
 			},
 		},
 		{
@@ -1371,8 +1698,8 @@ func TestDeleteIPFromDNS(t *testing.T) {
 								},
 							},
 							Spec: infrav1alpha2.LinodeMachineSpec{
-								ProviderID: ptr.To("linode://123"),
-								InstanceID: ptr.To(123),
+								ProviderID: new("linode://123"),
+								InstanceID: new(123),
 							},
 							Status: infrav1alpha2.LinodeMachineStatus{
 								Addresses: []clusterv1.MachineAddress{
@@ -1395,7 +1722,7 @@ func TestDeleteIPFromDNS(t *testing.T) {
 			},
 			expectedError: fmt.Errorf("cannot get the domain from the api"),
 			expectK8sClient: func(mockK8sClient *mock.MockK8sClient) {
-				mockCAPIMachine(mockK8sClient)
+				mockCAPIMachine(mockK8sClient, nil, nil)
 			},
 		},
 		{
@@ -1436,8 +1763,8 @@ func TestDeleteIPFromDNS(t *testing.T) {
 								},
 							},
 							Spec: infrav1alpha2.LinodeMachineSpec{
-								ProviderID: ptr.To("linode://123"),
-								InstanceID: ptr.To(123),
+								ProviderID: new("linode://123"),
+								InstanceID: new(123),
 							},
 							Status: infrav1alpha2.LinodeMachineStatus{
 								Addresses: []clusterv1.MachineAddress{
@@ -1465,7 +1792,7 @@ func TestDeleteIPFromDNS(t *testing.T) {
 			},
 			expectedError: fmt.Errorf("domain lkedevs.net not found in list of domains owned by this account"),
 			expectK8sClient: func(mockK8sClient *mock.MockK8sClient) {
-				mockCAPIMachine(mockK8sClient)
+				mockCAPIMachine(mockK8sClient, nil, nil)
 			},
 		},
 		{
@@ -1506,8 +1833,8 @@ func TestDeleteIPFromDNS(t *testing.T) {
 								},
 							},
 							Spec: infrav1alpha2.LinodeMachineSpec{
-								ProviderID: ptr.To("linode://123"),
-								InstanceID: ptr.To(123),
+								ProviderID: new("linode://123"),
+								InstanceID: new(123),
 							},
 							Status: infrav1alpha2.LinodeMachineStatus{
 								Addresses: []clusterv1.MachineAddress{
@@ -1536,7 +1863,7 @@ func TestDeleteIPFromDNS(t *testing.T) {
 			},
 			expectedError: fmt.Errorf("api error"),
 			expectK8sClient: func(mockK8sClient *mock.MockK8sClient) {
-				mockCAPIMachine(mockK8sClient)
+				mockCAPIMachine(mockK8sClient, nil, nil)
 			},
 		},
 	}
@@ -1570,7 +1897,7 @@ func TestDeleteIPFromDNS(t *testing.T) {
 }
 
 // mockCAPIMachine sets up the k8s client mock to return a CAPI machine for GetOwnerMachine
-func mockCAPIMachine(mockK8sClient *mock.MockK8sClient) {
+func mockCAPIMachine(mockK8sClient *mock.MockK8sClient, ownerRefs []metav1.OwnerReference, machineStatus *clusterv1.MachineStatus) {
 	mockK8sClient.EXPECT().Scheme().Return(nil).AnyTimes()
 	// Mock the Get call for GetOwnerMachine to return a CAPI machine
 	mockK8sClient.EXPECT().Get(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
@@ -1582,7 +1909,166 @@ func mockCAPIMachine(mockK8sClient *mock.MockK8sClient) {
 				machine.Namespace = "default"
 				machine.DeletionTimestamp = nil
 				machine.UID = "test-uid"
+				machine.OwnerReferences = ownerRefs
+				if len(ownerRefs) > 0 {
+					machine.Status.NodeRef = clusterv1.MachineNodeReference{Name: "test-node"}
+				}
+				if machineStatus != nil {
+					machine.SetConditions(machineStatus.Conditions)
+				}
 			}
 			return nil
 		}).AnyTimes()
+}
+
+func TestIsCapiMachineReady(t *testing.T) {
+	t.Parallel()
+
+	kcpOwner := []metav1.OwnerReference{{
+		APIVersion: kcpv1beta2.GroupVersion.String(),
+		Kind:       "KubeadmControlPlane",
+		Name:       "test-cluster-cp",
+		Controller: new(true),
+	}}
+	conds := func(status metav1.ConditionStatus) []metav1.Condition {
+		out := make([]metav1.Condition, 0, 5)
+		for _, condType := range []string{
+			kcpv1beta2.KubeadmControlPlaneMachineAPIServerPodHealthyCondition,
+			kcpv1beta2.KubeadmControlPlaneMachineControllerManagerPodHealthyCondition,
+			kcpv1beta2.KubeadmControlPlaneMachineSchedulerPodHealthyCondition,
+			kcpv1beta2.KubeadmControlPlaneMachineEtcdPodHealthyCondition,
+			kcpv1beta2.KubeadmControlPlaneMachineEtcdMemberHealthyCondition,
+		} {
+			out = append(out, metav1.Condition{Type: condType, Status: status})
+		}
+		return out
+	}
+
+	tests := []struct {
+		name       string
+		conditions []metav1.Condition
+		nodeRef    string
+		expected   bool
+	}{
+		{name: "conditions Unknown", conditions: conds(metav1.ConditionUnknown), nodeRef: "node", expected: false},
+		{name: "conditions unset", nodeRef: "node", expected: false},
+		{name: "no NodeRef", conditions: conds(metav1.ConditionTrue), expected: false},
+		{name: "one condition False", conditions: append(conds(metav1.ConditionTrue)[:4], metav1.Condition{Type: kcpv1beta2.KubeadmControlPlaneMachineEtcdMemberHealthyCondition, Status: metav1.ConditionFalse}), nodeRef: "node", expected: false},
+		{name: "all True", conditions: conds(metav1.ConditionTrue), nodeRef: "node", expected: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ctrl := gomock.NewController(t)
+			defer ctrl.Finish()
+			mockK8sClient := mock.NewMockK8sClient(ctrl)
+			mockK8sClient.EXPECT().Get(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
+
+			machine := &clusterv1.Machine{ObjectMeta: metav1.ObjectMeta{Name: "m", Namespace: "default", OwnerReferences: kcpOwner}}
+			machine.SetConditions(tt.conditions)
+			machine.Status.NodeRef = clusterv1.MachineNodeReference{Name: tt.nodeRef}
+
+			ready, err := isCapiMachineReady(t.Context(), machine, mockK8sClient)
+			require.NoError(t, err)
+			assert.Equal(t, tt.expected, ready)
+		})
+	}
+}
+
+func TestGetDNSEntriesToEnsurePending(t *testing.T) {
+	t.Parallel()
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	mockK8sClient := mock.NewMockK8sClient(ctrl)
+	// CAPI machine with no conditions or NodeRef, owned by a KCP
+	mockCAPIMachine(mockK8sClient, []metav1.OwnerReference{{
+		APIVersion: kcpv1beta2.GroupVersion.String(),
+		Kind:       "KubeadmControlPlane",
+		Name:       "test-cluster-cp",
+		Controller: new(true),
+	}}, nil)
+
+	newMachine := func(ip string, created int64) infrav1alpha2.LinodeMachine {
+		return infrav1alpha2.LinodeMachine{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:              "lm-" + ip,
+				CreationTimestamp: metav1.Unix(created, 0),
+				OwnerReferences:   []metav1.OwnerReference{{APIVersion: clusterv1.GroupVersion.String(), Kind: "Machine", Name: "test-machine", UID: "test-uid"}},
+			},
+			Status: infrav1alpha2.LinodeMachineStatus{
+				Addresses: []clusterv1.MachineAddress{{Type: clusterv1.MachineExternalIP, Address: ip}},
+			},
+		}
+	}
+	cscope := &scope.ClusterScope{
+		Client:        mockK8sClient,
+		Cluster:       &clusterv1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: "test-cluster"}},
+		LinodeCluster: &infrav1alpha2.LinodeCluster{ObjectMeta: metav1.ObjectMeta{Name: "test-cluster"}},
+		LinodeMachines: infrav1alpha2.LinodeMachineList{Items: []infrav1alpha2.LinodeMachine{
+			newMachine("10.0.0.2", 2),
+			newMachine("10.0.0.1", 1),
+		}},
+	}
+
+	var d DNSEntries
+	opts, pending, err := d.getDNSEntriesToEnsure(t.Context(), cscope)
+	require.NoError(t, err)
+	assert.True(t, pending)
+	targets := make([]string, 0, len(opts))
+	for _, o := range opts {
+		targets = append(targets, o.Target)
+	}
+	// first machine always included; unready second skipped; TXT record present
+	assert.Contains(t, targets, "10.0.0.1")
+	assert.NotContains(t, targets, "10.0.0.2")
+	assert.Contains(t, targets, "test-cluster")
+}
+
+func TestBuildFQDN(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct {
+		name       string
+		rootDomain string
+		override   string
+		uniqueId   string
+		expected   string
+	}{
+		{
+			// BuildFQDN should never be called without a DNSRootDomain.
+			// This test case is just here for completeness.
+			name:     "empty",
+			expected: "cluster.",
+		},
+		{
+			name:       "domain only",
+			rootDomain: "test.net",
+			expected:   "cluster.test.net",
+		},
+		{
+			name:       "override",
+			rootDomain: "test.net",
+			override:   "subdoverride",
+			expected:   "subdoverride.test.net",
+		},
+		{
+			name:       "unique identifier",
+			rootDomain: "test.net",
+			uniqueId:   "123",
+			expected:   "cluster-123.test.net",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			var lc infrav1alpha2.LinodeCluster
+			lc.Name = "cluster"
+			lc.Spec.Network.DNSRootDomain = tt.rootDomain
+			lc.Spec.Network.DNSSubDomainOverride = tt.override
+			lc.Spec.Network.DNSUniqueIdentifier = tt.uniqueId
+
+			require.Equal(t, tt.expected, BuildFQDN(&lc))
+		})
+	}
 }

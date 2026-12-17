@@ -33,6 +33,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	kcpv1beta2 "sigs.k8s.io/cluster-api/api/controlplane/kubeadm/v1beta2"
 	capi "sigs.k8s.io/cluster-api/api/core/v1beta2"
 	ctrl "sigs.k8s.io/controller-runtime"
 	crcontroller "sigs.k8s.io/controller-runtime/pkg/controller"
@@ -47,6 +48,7 @@ import (
 	"github.com/linode/cluster-api-provider-linode/internal/controller"
 	webhookinfrastructurev1alpha2 "github.com/linode/cluster-api-provider-linode/internal/webhook/v1alpha2"
 	"github.com/linode/cluster-api-provider-linode/observability/tracing"
+	"github.com/linode/cluster-api-provider-linode/util/reconciler/common"
 	"github.com/linode/cluster-api-provider-linode/version"
 
 	// +kubebuilder:scaffold:imports
@@ -94,6 +96,7 @@ type flagVars struct {
 func init() {
 	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
 	utilruntime.Must(capi.AddToScheme(scheme))
+	utilruntime.Must(kcpv1beta2.AddToScheme(scheme))
 	utilruntime.Must(infrastructurev1alpha2.AddToScheme(scheme))
 	// +kubebuilder:scaffold:scheme
 }
@@ -106,9 +109,9 @@ func main() {
 	setupLog.Info(fmt.Sprintf("API URL: %s", os.Getenv("LINODE_URL")))
 
 	linodeClientConfig, dnsClientConfig := validateEnvironment()
-	mgr := setupManager(flags, linodeClientConfig, dnsClientConfig)
-
 	ctx := ctrl.SetupSignalHandler()
+	mgr := setupManager(ctx, flags, linodeClientConfig, dnsClientConfig)
+
 	run := func(ctx context.Context) error {
 		o11yShutdown := setupObservability(ctx)
 		defer o11yShutdown()
@@ -199,7 +202,7 @@ func validateEnvironment() (linodeConfig, dnsConfig scope.ClientConfig) {
 
 // setupManager initializes and returns a new manager instance with the provided configurations.
 // It sets up the REST configuration, metrics server options, and registers controllers and webhooks.
-func setupManager(flags flagVars, linodeConfig, dnsConfig scope.ClientConfig) manager.Manager {
+func setupManager(ctx context.Context, flags flagVars, linodeConfig, dnsConfig scope.ClientConfig) manager.Manager {
 	restConfig := ctrl.GetConfigOrDie()
 	restConfig.QPS = float32(flags.restConfigQPS)
 	restConfig.Burst = flags.restConfigBurst
@@ -240,6 +243,7 @@ func setupManager(flags flagVars, linodeConfig, dnsConfig scope.ClientConfig) ma
 		os.Exit(1)
 	}
 
+	//nolint:contextcheck // controller SetupWithManager does not require context.Context
 	setupControllers(mgr, flags, linodeConfig, dnsConfig)
 
 	// Setup webhooks if enabled (defaults to true)
@@ -252,7 +256,7 @@ func setupManager(flags flagVars, linodeConfig, dnsConfig scope.ClientConfig) ma
 		}
 	}
 	if webhooksEnabled {
-		setupWebhooks(mgr)
+		setupWebhooks(ctx, mgr)
 	}
 
 	// +kubebuilder:scaffold:builder
@@ -308,8 +312,7 @@ func setupControllers(mgr manager.Manager, flags flagVars, linodeClientConfig, d
 	}
 
 	// LinodeVPC Controller
-	if err := (&controller.LinodeVPCReconciler{
-		Client:             mgr.GetClient(),
+	if err := common.NewControllerFor(&controller.LinodeVPCReconciler{
 		Recorder:           mgr.GetEventRecorder("LinodeVPCReconciler"),
 		LinodeClientConfig: linodeClientConfig,
 		WatchFilterValue:   flags.clusterWatchFilter,
@@ -331,8 +334,7 @@ func setupControllers(mgr manager.Manager, flags flagVars, linodeClientConfig, d
 	}
 
 	// LinodePlacementGroup Controller
-	if err := (&controller.LinodePlacementGroupReconciler{
-		Client:             mgr.GetClient(),
+	if err := common.NewControllerFor(&controller.LinodePlacementGroupReconciler{
 		Recorder:           mgr.GetEventRecorder("LinodePlacementGroupReconciler"),
 		WatchFilterValue:   flags.clusterWatchFilter,
 		LinodeClientConfig: linodeClientConfig,
@@ -354,8 +356,7 @@ func setupControllers(mgr manager.Manager, flags flagVars, linodeClientConfig, d
 	}
 
 	// LinodeFirewall Controller
-	if err := (&controller.LinodeFirewallReconciler{
-		Client:             mgr.GetClient(),
+	if err := common.NewControllerFor(&controller.LinodeFirewallReconciler{
 		Recorder:           mgr.GetEventRecorder("LinodeFirewallReconciler"),
 		WatchFilterValue:   flags.clusterWatchFilter,
 		LinodeClientConfig: linodeClientConfig,
@@ -376,9 +377,9 @@ func setupControllers(mgr manager.Manager, flags flagVars, linodeClientConfig, d
 
 // setupWebhooks initializes webhooks for the specified resources in the manager.
 // It sets up webhooks for various Linode resources to handle admission control and validation.
-func setupWebhooks(mgr manager.Manager) {
+func setupWebhooks(ctx context.Context, mgr manager.Manager) {
 	var err error
-	if err = webhookinfrastructurev1alpha2.SetupLinodeClusterWebhookWithManager(mgr); err != nil {
+	if err = webhookinfrastructurev1alpha2.SetupLinodeClusterWebhookWithManager(ctx, mgr); err != nil {
 		setupLog.Error(err, "unable to create webhook", "webhook", "LinodeCluster")
 		os.Exit(1)
 	}

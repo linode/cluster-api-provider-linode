@@ -22,12 +22,11 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
-	"github.com/linode/linodego"
+	"github.com/linode/linodego/v3"
 	"go.uber.org/mock/gomock"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/scheme"
-	"k8s.io/utils/ptr"
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
 	"sigs.k8s.io/cluster-api/util/patch"
 	"sigs.k8s.io/cluster-api/util/paused"
@@ -38,7 +37,6 @@ import (
 	infrav1alpha2 "github.com/linode/cluster-api-provider-linode/api/v1alpha2"
 	"github.com/linode/cluster-api-provider-linode/cloud/scope"
 	"github.com/linode/cluster-api-provider-linode/mock"
-	"github.com/linode/cluster-api-provider-linode/util"
 	rec "github.com/linode/cluster-api-provider-linode/util/reconciler"
 
 	. "github.com/linode/cluster-api-provider-linode/mock/mocktest"
@@ -48,7 +46,7 @@ import (
 
 var _ = Describe("cluster-lifecycle", Ordered, Label("cluster", "cluster-lifecycle"), func() {
 	nodebalancerID := 1
-	nbConfigID := util.Pointer(3)
+	nbConfigID := new(3)
 	controlPlaneEndpointHost := "10.0.0.1"
 	controlPlaneEndpointPort := 6443
 	clusterName := "cluster-lifecycle"
@@ -95,7 +93,7 @@ var _ = Describe("cluster-lifecycle", Ordered, Label("cluster", "cluster-lifecyc
 			Namespace: defaultNamespace,
 		},
 		Spec: infrav1alpha2.LinodeFirewallSpec{
-			FirewallID: util.Pointer(123), // Test firewall ID
+			FirewallID: new(123), // Test firewall ID
 			Enabled:    true,
 		},
 	}
@@ -189,6 +187,22 @@ var _ = Describe("cluster-lifecycle", Ordered, Label("cluster", "cluster-lifecyc
 				}),
 			),
 			Path(
+				Call("direct firewall ID not found", func(ctx context.Context, mck Mock) {
+					cScope.LinodeClient = mck.LinodeClient
+					cScope.LinodeCluster.Spec.NodeBalancerFirewallRef = nil
+					cScope.LinodeCluster.Spec.Network.NodeBalancerFirewallID = new(9999)
+					mck.LinodeClient.EXPECT().GetFirewall(gomock.Any(), 9999).Return(nil, errors.New("firewall not found"))
+				}),
+				Result("preflight sets condition false", func(ctx context.Context, mck Mock) {
+					reconciler.Client = k8sClient
+					res, err := reconciler.reconcile(ctx, cScope, mck.Logger())
+					Expect(err).NotTo(HaveOccurred())
+					Expect(res.RequeueAfter).To(BeNumerically(">=", rec.DefaultClusterControllerReconcileDelay))
+					Expect(res.RequeueAfter).To(BeNumerically("<=", rec.DefaultClusterControllerReconcileDelay+time.Duration(float64(rec.DefaultClusterControllerReconcileDelay)*rec.RetryJitterFraction)))
+					Expect(linodeCluster.GetCondition(ConditionPreflightLinodeNBFirewallReady).Status).To(Equal(metav1.ConditionFalse))
+				}),
+			),
+			Path(
 				Call("cluster is not created because there was an error creating nb", func(ctx context.Context, mck Mock) {
 					cScope.LinodeClient = mck.LinodeClient
 					// Set VPC as ready
@@ -197,7 +211,7 @@ var _ = Describe("cluster-lifecycle", Ordered, Label("cluster", "cluster-lifecyc
 
 					// Create and mark firewall as ready if using firewall ref
 					if cScope.LinodeCluster.Spec.NodeBalancerFirewallRef != nil {
-						linodeFirewall.Spec.FirewallID = util.Pointer(123)
+						linodeFirewall.Spec.FirewallID = new(123)
 						Expect(k8sClient.Update(ctx, &linodeFirewall)).To(Succeed())
 					}
 
@@ -294,6 +308,33 @@ var _ = Describe("cluster-lifecycle", Ordered, Label("cluster", "cluster-lifecyc
 				),
 			),
 			Path(
+				Call("previously provisioned cluster keeps initialization.provisioned while requeueing", func(ctx context.Context, mck Mock) {
+					cScope.LinodeClient = mck.LinodeClient
+					reconciler.Client = k8sClient
+					cScope.LinodeCluster.Spec.Network.ApiserverNodeBalancerConfigID = nbConfigID
+					cScope.LinodeCluster.Status.Ready = true
+					cScope.LinodeCluster.Status.Initialization.Provisioned = new(true)
+					mck.LinodeClient.EXPECT().GetNodeBalancer(gomock.Any(), gomock.Any()).
+						Return(&linodego.NodeBalancer{
+							ID:   nodebalancerID,
+							IPv4: &controlPlaneEndpointHost,
+						}, nil)
+					mck.LinodeClient.EXPECT().GetNodeBalancerConfig(gomock.Any(), gomock.Any(), gomock.Any()).
+						Return(nil, errors.New("failed to get nodebalancer config"))
+				}),
+				OneOf(
+					Path(Result("cluster requeues without clearing initialization.provisioned", func(ctx context.Context, mck Mock) {
+						reconciler.Client = k8sClient
+						res, err := reconciler.reconcile(ctx, cScope, mck.Logger())
+						Expect(err).NotTo(HaveOccurred())
+						Expect(res.RequeueAfter).To(BeNumerically(">=", rec.DefaultClusterControllerReconcileDelay))
+						Expect(res.RequeueAfter).To(BeNumerically("<=", rec.DefaultClusterControllerReconcileDelay+time.Duration(float64(rec.DefaultClusterControllerReconcileDelay)*rec.RetryJitterFraction)))
+						Expect(cScope.LinodeCluster.Status.Ready).To(BeFalse())
+						Expect(cScope.LinodeCluster.Status.Initialization.Provisioned).To(HaveValue(BeTrue()))
+					})),
+				),
+			),
+			Path(
 				Call("cluster is not created because there is no capl cluster", func(ctx context.Context, mck Mock) {
 					cScope.LinodeClient = mck.LinodeClient
 				}),
@@ -333,6 +374,7 @@ var _ = Describe("cluster-lifecycle", Ordered, Label("cluster", "cluster-lifecyc
 					clusterKey := client.ObjectKeyFromObject(&linodeCluster)
 					Expect(k8sClient.Get(ctx, clusterKey, &linodeCluster)).To(Succeed())
 					Expect(linodeCluster.Status.Ready).To(BeTrue())
+					Expect(linodeCluster.Status.Initialization.Provisioned).To(HaveValue(BeTrue()))
 					Expect(linodeCluster.Status.Conditions).To(HaveLen(3))
 					Expect(linodeCluster.GetCondition(string(clusterv1.ReadyCondition)).Status).To(Equal(metav1.ConditionTrue))
 					Expect(linodeCluster.GetCondition(ConditionPreflightLinodeNBFirewallReady)).NotTo(BeNil())
@@ -357,7 +399,7 @@ var _ = Describe("pause handling", Label("cluster", "pause"), func() {
 				Namespace: defaultNamespace,
 			},
 			Spec: clusterv1.ClusterSpec{
-				Paused: ptr.To(true),
+				Paused: new(true),
 			},
 		}
 		linodeCluster := &infrav1alpha2.LinodeCluster{
@@ -542,6 +584,7 @@ var _ = Describe("cluster-lifecycle-dns", Ordered, Label("cluster", "cluster-lif
 					clusterKey := client.ObjectKeyFromObject(&linodeCluster)
 					Expect(k8sClient.Get(ctx, clusterKey, &linodeCluster)).To(Succeed())
 					Expect(linodeCluster.Status.Ready).To(BeTrue())
+					Expect(linodeCluster.Status.Initialization.Provisioned).To(HaveValue(BeTrue()))
 					Expect(linodeCluster.Status.Conditions).To(HaveLen(1))
 					readyCond := linodeCluster.GetCondition(string(clusterv1.ReadyCondition))
 					Expect(readyCond).NotTo(BeNil())
@@ -588,7 +631,7 @@ var _ = Describe("cluster-delete", Ordered, Label("cluster", "cluster-delete"), 
 			Namespace: defaultNamespace,
 		},
 		Spec: infrav1alpha2.LinodeMachineSpec{
-			ProviderID: ptr.To("linode://123"),
+			ProviderID: new("linode://123"),
 		},
 		Status: infrav1alpha2.LinodeMachineStatus{
 			Addresses: []clusterv1.MachineAddress{},
@@ -754,7 +797,7 @@ var _ = Describe("dns-override-endpoint", Ordered, Label("cluster", "dns-overrid
 		Spec: infrav1alpha2.LinodeMachineSpec{
 			Region:     "us-ord",
 			Type:       "g6-standard-1",
-			ProviderID: ptr.To("linode://123"),
+			ProviderID: new("linode://123"),
 		},
 		Status: infrav1alpha2.LinodeMachineStatus{
 			Addresses: []clusterv1.MachineAddress{},
@@ -827,6 +870,7 @@ var _ = Describe("dns-override-endpoint", Ordered, Label("cluster", "dns-overrid
 					clusterKey := client.ObjectKeyFromObject(&linodeCluster)
 					Expect(k8sClient.Get(ctx, clusterKey, &linodeCluster)).To(Succeed())
 					Expect(linodeCluster.Status.Ready).To(BeTrue())
+					Expect(linodeCluster.Status.Initialization.Provisioned).To(HaveValue(BeTrue()))
 					Expect(linodeCluster.Status.Conditions).To(HaveLen(1))
 					cond := linodeCluster.GetCondition(string(clusterv1.ReadyCondition))
 					Expect(cond).NotTo(BeNil())
@@ -861,7 +905,7 @@ var _ = Describe("cluster-with-direct-vpcid", Ordered, Label("cluster", "direct-
 			ControlPlaneEndpoint: clusterv1.APIEndpoint{
 				Port: 6443,
 			},
-			VPCID: ptr.To(12345),
+			VPCID: new(12345),
 		},
 	}
 
@@ -912,9 +956,9 @@ var _ = Describe("cluster-with-direct-vpcid", Ordered, Label("cluster", "direct-
 					mck.LinodeClient.EXPECT().CreateNodeBalancer(gomock.Any(), gomock.Any()).
 						Return(&linodego.NodeBalancer{
 							ID:     12345,
-							Label:  ptr.To("test-nodebalancer"),
+							Label:  new("test-nodebalancer"),
 							Region: "us-ord",
-							IPv4:   ptr.To("192.168.1.2"),
+							IPv4:   new("192.168.1.2"),
 						}, nil).
 						AnyTimes()
 
@@ -922,9 +966,9 @@ var _ = Describe("cluster-with-direct-vpcid", Ordered, Label("cluster", "direct-
 					mck.LinodeClient.EXPECT().GetNodeBalancer(gomock.Any(), gomock.Any()).
 						Return(&linodego.NodeBalancer{
 							ID:     12345,
-							Label:  ptr.To("test-nodebalancer"),
+							Label:  new("test-nodebalancer"),
 							Region: "us-ord",
-							IPv4:   ptr.To("192.168.1.2"),
+							IPv4:   new("192.168.1.2"),
 						}, nil).
 						AnyTimes()
 

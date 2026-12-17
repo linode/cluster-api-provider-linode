@@ -1,11 +1,9 @@
 package controller
 
 import (
-	"bytes"
-	"compress/gzip"
 	"context"
 	"crypto/rand"
-	b64 "encoding/base64"
+	"errors"
 	"fmt"
 	"slices"
 	"testing"
@@ -14,7 +12,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/go-logr/logr/testr"
-	"github.com/linode/linodego"
+	"github.com/linode/linodego/v3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
@@ -22,14 +20,13 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/utils/ptr"
 	"sigs.k8s.io/cluster-api/api/core/v1beta2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	infrav1alpha2 "github.com/linode/cluster-api-provider-linode/api/v1alpha2"
+	"github.com/linode/cluster-api-provider-linode/clients"
 	"github.com/linode/cluster-api-provider-linode/cloud/scope"
 	"github.com/linode/cluster-api-provider-linode/mock"
-	"github.com/linode/cluster-api-provider-linode/util"
 )
 
 func TestLinodeMachineSpecToCreateInstanceConfig(t *testing.T) {
@@ -61,15 +58,15 @@ func TestLinodeMachineSpecToCreateInstanceConfig(t *testing.T) {
 			},
 		},
 		LinodeInterfaces: []infrav1alpha2.LinodeInterfaceCreateOptions{{
-			FirewallID:       ptr.To(123),
-			FirewallIDLegacy: ptr.To(123),
+			FirewallID:       new(123),
+			FirewallIDLegacy: new(123),
 			DefaultRoute: &infrav1alpha2.InterfaceDefaultRoute{
-				IPv4: ptr.To(true),
-				IPv6: ptr.To(true),
+				IPv4: new(true),
+				IPv6: new(true),
 			},
 			DefaultRouteLegacy: &infrav1alpha2.InterfaceDefaultRoute{
-				IPv4: ptr.To(true),
-				IPv6: ptr.To(true),
+				IPv4: new(true),
+				IPv6: new(true),
 			},
 			Public: &infrav1alpha2.PublicInterfaceCreateOptions{
 				IPv4: &infrav1alpha2.PublicInterfaceIPv4CreateOptions{Addresses: []infrav1alpha2.PublicInterfaceIPv4AddressCreateOptions{{
@@ -81,17 +78,17 @@ func TestLinodeMachineSpecToCreateInstanceConfig(t *testing.T) {
 				}}},
 			},
 		}, {
-			FirewallID: ptr.To(123),
+			FirewallID: new(123),
 			DefaultRoute: &infrav1alpha2.InterfaceDefaultRoute{
-				IPv4: ptr.To(true),
-				IPv6: ptr.To(true),
+				IPv4: new(true),
+				IPv6: new(true),
 			},
 			VPC: &infrav1alpha2.VPCInterfaceCreateOptions{
 				IPv4: &infrav1alpha2.VPCInterfaceIPv4CreateOptions{Addresses: []infrav1alpha2.VPCInterfaceIPv4AddressCreateOptions{{
 					Address:              "1.2.3.4",
 					Primary:              nil,
-					NAT1To1Address:       ptr.To("true"),
-					NAT1To1AddressLegacy: ptr.To("true"),
+					NAT1To1Address:       new("true"),
+					NAT1To1AddressLegacy: new("true"),
 				}},
 					Ranges: []infrav1alpha2.VPCInterfaceIPv4RangeCreateOptions{{
 						Range: "1.2.3.4/32",
@@ -101,25 +98,25 @@ func TestLinodeMachineSpecToCreateInstanceConfig(t *testing.T) {
 					Ranges: []infrav1alpha2.VPCInterfaceIPv6RangeCreateOptions{{
 						Range: "1234:5678:90ab:cdef:1234:5678:90ab:cdef/64",
 					}},
-					IsPublic:       ptr.To(false),
-					IsPublicLegacy: ptr.To(false),
+					IsPublic:       new(false),
+					IsPublicLegacy: new(false),
 				},
 			},
 		}, {
-			FirewallID: ptr.To(123),
+			FirewallID: new(123),
 			DefaultRoute: &infrav1alpha2.InterfaceDefaultRoute{
-				IPv4: ptr.To(true),
-				IPv6: ptr.To(true),
+				IPv4: new(true),
+				IPv6: new(true),
 			},
 			VLAN: &infrav1alpha2.VLANInterface{
 				VLANLabel:         "test-label",
 				VLANLabelLegacy:   "test-label",
-				IPAMAddress:       ptr.To("address"),
-				IPAMAddressLegacy: ptr.To("address"),
+				IPAMAddress:       new("address"),
+				IPAMAddressLegacy: new("address"),
 			},
 		}},
 		BackupsEnabled: true,
-		PrivateIP:      util.Pointer(true),
+		PrivateIP:      new(true),
 	}
 
 	createConfig := linodeMachineSpecToInstanceCreateConfig(machineSpec, []string{"tag"})
@@ -129,23 +126,13 @@ func TestLinodeMachineSpecToCreateInstanceConfig(t *testing.T) {
 func TestSetUserData(t *testing.T) {
 	t.Parallel()
 
-	userData := []byte("test-data")
-	if gzipCompressionFlag {
-		var userDataBuff bytes.Buffer
-		gz := gzip.NewWriter(&userDataBuff)
-		_, err = gz.Write([]byte("test-data"))
-		err = gz.Close()
-		require.NoError(t, err, "Failed to compress bootstrap data")
-		userData = userDataBuff.Bytes()
-	}
-
 	tests := []struct {
 		name          string
 		machineScope  *scope.MachineScope
 		createConfig  *linodego.InstanceCreateOptions
-		wantConfig    *linodego.InstanceCreateOptions
+		wantMetadata  *linodego.InstanceMetadataOptions
 		expectedError error
-		expects       func(client *mock.MockLinodeClient, kClient *mock.MockK8sClient, s3Client *mock.MockS3Client, s3PresignedClient *mock.MockS3PresignClient)
+		expects       func(kClient *mock.MockK8sClient, s3Client *mock.MockS3Client, s3PresignedClient *mock.MockS3PresignClient)
 	}{
 		{
 			name: "Success - SetUserData metadata",
@@ -153,7 +140,7 @@ func TestSetUserData(t *testing.T) {
 				Spec: v1beta2.MachineSpec{
 					ClusterName: "",
 					Bootstrap: v1beta2.Bootstrap{
-						DataSecretName: ptr.To("test-data"),
+						DataSecretName: new("test-data"),
 					},
 					InfrastructureRef: v1beta2.ContractVersionedObjectReference{},
 				},
@@ -165,10 +152,8 @@ func TestSetUserData(t *testing.T) {
 				Spec: infrav1alpha2.LinodeMachineSpec{Region: "us-ord", Image: "linode/ubuntu22.04"},
 			}},
 			createConfig: &linodego.InstanceCreateOptions{},
-			wantConfig: &linodego.InstanceCreateOptions{Metadata: &linodego.InstanceMetadataOptions{
-				UserData: b64.StdEncoding.EncodeToString(userData),
-			}},
-			expects: func(mockClient *mock.MockLinodeClient, kMock *mock.MockK8sClient, s3Client *mock.MockS3Client, s3PresignedClient *mock.MockS3PresignClient) {
+			wantMetadata: &linodego.InstanceMetadataOptions{UserData: "dGVzdC1kYXRh"},
+			expects: func(kMock *mock.MockK8sClient, s3Client *mock.MockS3Client, s3PresignedClient *mock.MockS3PresignClient) {
 				kMock.EXPECT().Get(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, key types.NamespacedName, obj *corev1.Secret, opts ...client.GetOption) error {
 					cred := corev1.Secret{
 						Data: map[string][]byte{
@@ -186,7 +171,7 @@ func TestSetUserData(t *testing.T) {
 				Spec: v1beta2.MachineSpec{
 					ClusterName: "",
 					Bootstrap: v1beta2.Bootstrap{
-						DataSecretName: ptr.To("test-data"),
+						DataSecretName: new("test-data"),
 					},
 					InfrastructureRef: v1beta2.ContractVersionedObjectReference{},
 				},
@@ -198,16 +183,15 @@ func TestSetUserData(t *testing.T) {
 				Spec: infrav1alpha2.LinodeMachineSpec{Region: "us-ord", Image: "linode/ubuntu22.04"},
 			}, LinodeCluster: &infrav1alpha2.LinodeCluster{
 				Spec: infrav1alpha2.LinodeClusterSpec{
-					ObjectStore: &infrav1alpha2.ObjectStore{CredentialsRef: corev1.SecretReference{Name: "fake"}},
+					ObjectStore: &infrav1alpha2.ObjectStore{
+						CredentialsRef:          corev1.SecretReference{Name: "first"},
+						SecondaryCredentialsRef: &corev1.SecretReference{Name: "second"},
+					},
 				},
 			}},
 			createConfig: &linodego.InstanceCreateOptions{},
-			wantConfig: &linodego.InstanceCreateOptions{Metadata: &linodego.InstanceMetadataOptions{
-				UserData: b64.StdEncoding.EncodeToString([]byte(`#include
-https://object.bucket.example.com
-`)),
-			}},
-			expects: func(mockClient *mock.MockLinodeClient, kMock *mock.MockK8sClient, s3Mock *mock.MockS3Client, s3PresignedMock *mock.MockS3PresignClient) {
+			wantMetadata: &linodego.InstanceMetadataOptions{UserData: "I2luY2x1ZGUKaHR0cHM6Ly9vYmplY3QuYnVja2V0LmV4YW1wbGUuY29tCg=="},
+			expects: func(kMock *mock.MockK8sClient, s3Mock *mock.MockS3Client, s3PresignedMock *mock.MockS3PresignClient) {
 				kMock.EXPECT().Get(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, key types.NamespacedName, obj *corev1.Secret, opts ...client.GetOption) error {
 					largeData := make([]byte, maxBootstrapDataBytesCloudInit*10)
 					_, rerr := rand.Read(largeData)
@@ -223,16 +207,28 @@ https://object.bucket.example.com
 				kMock.EXPECT().Get(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, key types.NamespacedName, obj *corev1.Secret, opts ...client.GetOption) error {
 					cred := corev1.Secret{
 						Data: map[string][]byte{
-							"bucket":          []byte("fake"),
-							"bucket_endpoint": []byte("fake.example.com"),
-							"endpoint":        []byte("example.com"),
-							"access":          []byte("fake"),
-							"secret":          []byte("fake"),
+							"bucket":   []byte("first"),
+							"endpoint": []byte("example.com"),
+							"access":   []byte("fake"),
+							"secret":   []byte("fake"),
 						},
 					}
 					*obj = cred
 					return nil
 				})
+				kMock.EXPECT().Get(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, key types.NamespacedName, obj *corev1.Secret, opts ...client.GetOption) error {
+					cred := corev1.Secret{
+						Data: map[string][]byte{
+							"bucket":   []byte("second"),
+							"endpoint": []byte("example.com"),
+							"access":   []byte("fake"),
+							"secret":   []byte("fake"),
+						},
+					}
+					*obj = cred
+					return nil
+				})
+				s3Mock.EXPECT().PutObject(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, errors.New("first endpoint unavailable"))
 				s3Mock.EXPECT().PutObject(gomock.Any(), gomock.Any(), gomock.Any()).Return(&s3.PutObjectOutput{}, nil)
 				s3PresignedMock.EXPECT().PresignGetObject(gomock.Any(), gomock.Any()).Return(&awssigner.PresignedHTTPRequest{URL: "https://object.bucket.example.com"}, nil)
 			},
@@ -256,8 +252,7 @@ https://object.bucket.example.com
 				Status: infrav1alpha2.LinodeMachineStatus{},
 			}},
 			createConfig: &linodego.InstanceCreateOptions{},
-			wantConfig:   &linodego.InstanceCreateOptions{},
-			expects: func(c *mock.MockLinodeClient, k *mock.MockK8sClient, s3Client *mock.MockS3Client, s3PresignedClient *mock.MockS3PresignClient) {
+			expects: func(_ *mock.MockK8sClient, _ *mock.MockS3Client, _ *mock.MockS3PresignClient) {
 			},
 			expectedError: fmt.Errorf("bootstrap data secret is nil for LinodeMachine default/test-cluster"),
 		},
@@ -267,7 +262,7 @@ https://object.bucket.example.com
 				Spec: v1beta2.MachineSpec{
 					ClusterName: "",
 					Bootstrap: v1beta2.Bootstrap{
-						DataSecretName: ptr.To("test-data"),
+						DataSecretName: new("test-data"),
 					},
 					InfrastructureRef: v1beta2.ContractVersionedObjectReference{},
 				},
@@ -283,8 +278,7 @@ https://object.bucket.example.com
 				},
 			}},
 			createConfig: &linodego.InstanceCreateOptions{},
-			wantConfig:   &linodego.InstanceCreateOptions{},
-			expects: func(mockClient *mock.MockLinodeClient, kMock *mock.MockK8sClient, s3Mock *mock.MockS3Client, s3PresignedMock *mock.MockS3PresignClient) {
+			expects: func(kMock *mock.MockK8sClient, s3Mock *mock.MockS3Client, s3PresignedMock *mock.MockS3PresignClient) {
 				kMock.EXPECT().Get(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, key types.NamespacedName, obj *corev1.Secret, opts ...client.GetOption) error {
 					largeData := make([]byte, maxBootstrapDataBytesCloudInit*10)
 					_, rerr := rand.Read(largeData)
@@ -300,11 +294,10 @@ https://object.bucket.example.com
 				kMock.EXPECT().Get(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, key types.NamespacedName, obj *corev1.Secret, opts ...client.GetOption) error {
 					cred := corev1.Secret{
 						Data: map[string][]byte{
-							"bucket":          []byte("fake"),
-							"bucket_endpoint": []byte("fake.example.com"),
-							"endpoint":        []byte("example.com"),
-							"access":          []byte("fake"),
-							"secret":          []byte("fake"),
+							"bucket":   []byte("fake"),
+							"endpoint": []byte("example.com"),
+							"access":   []byte("fake"),
+							"secret":   []byte("fake"),
 						},
 					}
 					*obj = cred
@@ -323,22 +316,22 @@ https://object.bucket.example.com
 			ctrl := gomock.NewController(t)
 			defer ctrl.Finish()
 
-			mockClient := mock.NewMockLinodeClient(ctrl)
 			mockK8sClient := mock.NewMockK8sClient(ctrl)
 			mockS3Client := mock.NewMockS3Client(ctrl)
 			mockS3PresignClient := mock.NewMockS3PresignClient(ctrl)
-			testcase.machineScope.LinodeClient = mockClient
 			testcase.machineScope.Client = mockK8sClient
-			testcase.machineScope.S3Client = mockS3Client
-			testcase.machineScope.S3PresignClient = mockS3PresignClient
-			testcase.expects(mockClient, mockK8sClient, mockS3Client, mockS3PresignClient)
+			testcase.machineScope.S3Clients = func(context.Context, *corev1.Secret) (clients.S3Client, clients.S3PresignClient, error) {
+				return mockS3Client, mockS3PresignClient, nil
+			}
+			testcase.expects(mockK8sClient, mockS3Client, mockS3PresignClient)
 			logger := testr.New(t)
 
 			err := setUserData(t.Context(), testcase.machineScope, testcase.createConfig, gzipCompressionFlag, logger)
 			if testcase.expectedError != nil {
 				assert.ErrorContains(t, err, testcase.expectedError.Error())
 			} else {
-				assert.Equal(t, testcase.wantConfig.Metadata, testcase.createConfig.Metadata)
+				require.NoError(t, err)
+				assert.Equal(t, testcase.wantMetadata, testcase.createConfig.Metadata)
 			}
 		})
 	}
@@ -578,7 +571,7 @@ func TestCreateDisks(t *testing.T) {
 			machineScope := &scope.MachineScope{
 				LinodeClient:  mockLinodeClient,
 				Client:        mockK8sClient,
-				LinodeMachine: &infrav1alpha2.LinodeMachine{Spec: infrav1alpha2.LinodeMachineSpec{DataDisks: testcase.instanceDisks, InstanceID: ptr.To(123)}},
+				LinodeMachine: &infrav1alpha2.LinodeMachine{Spec: infrav1alpha2.LinodeMachineSpec{DataDisks: testcase.instanceDisks, InstanceID: new(123)}},
 				LinodeCluster: &infrav1alpha2.LinodeCluster{Spec: infrav1alpha2.LinodeClusterSpec{}},
 			}
 			for device, id := range testcase.instanceDiskIDs {
@@ -617,7 +610,7 @@ func validateInterfaceExpectations(
 	t *testing.T,
 	err error,
 	iface *linodego.InstanceConfigInterfaceCreateOptions,
-	linodeIface *linodego.LinodeInterfaceCreateOptions,
+	linodeIface *linodego.LinodeInstanceInterfaceCreateOptions,
 	expectErr bool,
 	expectErrMsg string,
 	expectInterface bool,
@@ -655,17 +648,17 @@ func validateInterfaceExpectations(
 		require.NotNil(t, linodeIface)
 		require.NotNil(t, linodeIface.VPC)
 		if linodeIface.VPC.IPv6 != nil && linodeIface.VPC.IPv6.SLAAC != nil {
-			slaac := *linodeIface.VPC.IPv6.SLAAC
+			slaac := linodeIface.VPC.IPv6.SLAAC
 			require.Equal(t, defaultNodeIPv6CIDRRange, slaac[0].Range)
 		} else if linodeIface.VPC.IPv6 != nil && linodeIface.VPC.IPv6.Ranges != nil {
-			ranges := *linodeIface.VPC.IPv6.Ranges
+			ranges := linodeIface.VPC.IPv6.Ranges
 			require.Equal(t, defaultNodeIPv6CIDRRange, ranges[0].Range)
 		}
 		require.NotNil(t, linodeIface.VPC.SubnetID)
 		require.Equal(t, expectSubnetID, linodeIface.VPC.SubnetID)
 		require.NotNil(t, linodeIface.VPC.IPv4)
 		require.NotNil(t, linodeIface.VPC.IPv4.Addresses)
-		addresses := *linodeIface.VPC.IPv4.Addresses
+		addresses := linodeIface.VPC.IPv4.Addresses
 		require.NotNil(t, addresses[0].NAT1To1Address)
 		require.Equal(t, "auto", *addresses[0].NAT1To1Address)
 	} else {
@@ -895,7 +888,7 @@ func TestGetVPCLinodeInterfaceConfigFromDirectID(t *testing.T) {
 	testCases := []struct {
 		name                  string
 		vpcID                 int
-		linodeInterfaces      []linodego.LinodeInterfaceCreateOptions
+		linodeInterfaces      []linodego.LinodeInstanceInterfaceCreateOptions
 		subnetName            string
 		mockSetup             func(mockLinodeClient *mock.MockLinodeClient)
 		expectErr             bool
@@ -906,7 +899,7 @@ func TestGetVPCLinodeInterfaceConfigFromDirectID(t *testing.T) {
 		{
 			name:             "Success - Valid VPC with subnets, no subnet name",
 			vpcID:            123,
-			linodeInterfaces: []linodego.LinodeInterfaceCreateOptions{},
+			linodeInterfaces: []linodego.LinodeInstanceInterfaceCreateOptions{},
 			mockSetup: func(mockLinodeClient *mock.MockLinodeClient) {
 				mockLinodeClient.EXPECT().GetVPC(gomock.Any(), 123).Return(&linodego.VPC{
 					ID: 123,
@@ -929,7 +922,7 @@ func TestGetVPCLinodeInterfaceConfigFromDirectID(t *testing.T) {
 		{
 			name:             "Success - Valid VPC with subnets, specific subnet name",
 			vpcID:            123,
-			linodeInterfaces: []linodego.LinodeInterfaceCreateOptions{},
+			linodeInterfaces: []linodego.LinodeInstanceInterfaceCreateOptions{},
 			subnetName:       "subnet-2",
 			mockSetup: func(mockLinodeClient *mock.MockLinodeClient) {
 				mockLinodeClient.EXPECT().GetVPC(gomock.Any(), 123).Return(&linodego.VPC{
@@ -953,7 +946,7 @@ func TestGetVPCLinodeInterfaceConfigFromDirectID(t *testing.T) {
 		{
 			name:             "Success - Valid VPC with subnets and ipv6 ranges, specific subnet name",
 			vpcID:            123,
-			linodeInterfaces: []linodego.LinodeInterfaceCreateOptions{},
+			linodeInterfaces: []linodego.LinodeInstanceInterfaceCreateOptions{},
 			subnetName:       "subnet-2",
 			mockSetup: func(mockLinodeClient *mock.MockLinodeClient) {
 				mockLinodeClient.EXPECT().GetVPC(gomock.Any(), 123).Return(&linodego.VPC{
@@ -982,7 +975,7 @@ func TestGetVPCLinodeInterfaceConfigFromDirectID(t *testing.T) {
 		{
 			name:             "Success - VPC interface already exists",
 			vpcID:            123,
-			linodeInterfaces: []linodego.LinodeInterfaceCreateOptions{{VPC: &linodego.VPCInterfaceCreateOptions{}}},
+			linodeInterfaces: []linodego.LinodeInstanceInterfaceCreateOptions{{LinodeInterfaceCreateOptions: linodego.LinodeInterfaceCreateOptions{VPC: &linodego.VPCInterfaceCreateOptions{}}}},
 			mockSetup: func(mockLinodeClient *mock.MockLinodeClient) {
 				mockLinodeClient.EXPECT().GetVPC(gomock.Any(), 123).Return(&linodego.VPC{
 					ID: 123,
@@ -1006,7 +999,7 @@ func TestGetVPCLinodeInterfaceConfigFromDirectID(t *testing.T) {
 		{
 			name:             "Error - VPC does not exist",
 			vpcID:            999,
-			linodeInterfaces: []linodego.LinodeInterfaceCreateOptions{},
+			linodeInterfaces: []linodego.LinodeInstanceInterfaceCreateOptions{},
 			mockSetup: func(mockLinodeClient *mock.MockLinodeClient) {
 				mockLinodeClient.EXPECT().GetVPC(gomock.Any(), 999).Return(nil, fmt.Errorf("VPC not found"))
 			},
@@ -1017,7 +1010,7 @@ func TestGetVPCLinodeInterfaceConfigFromDirectID(t *testing.T) {
 		{
 			name:             "Error - VPC has no subnets",
 			vpcID:            123,
-			linodeInterfaces: []linodego.LinodeInterfaceCreateOptions{},
+			linodeInterfaces: []linodego.LinodeInstanceInterfaceCreateOptions{},
 			mockSetup: func(mockLinodeClient *mock.MockLinodeClient) {
 				mockLinodeClient.EXPECT().GetVPC(gomock.Any(), 123).Return(&linodego.VPC{
 					ID:      123,
@@ -1031,7 +1024,7 @@ func TestGetVPCLinodeInterfaceConfigFromDirectID(t *testing.T) {
 		{
 			name:             "Error - Subnet name not found",
 			vpcID:            123,
-			linodeInterfaces: []linodego.LinodeInterfaceCreateOptions{},
+			linodeInterfaces: []linodego.LinodeInstanceInterfaceCreateOptions{},
 			subnetName:       "non-existent",
 			mockSetup: func(mockLinodeClient *mock.MockLinodeClient) {
 				mockLinodeClient.EXPECT().GetVPC(gomock.Any(), 123).Return(&linodego.VPC{
@@ -1117,7 +1110,7 @@ func TestAddVPCInterfaceFromDirectID(t *testing.T) {
 			name:  "Success - Interface added correctly with new network interfaces",
 			vpcID: 123,
 			createConfig: &linodego.InstanceCreateOptions{
-				LinodeInterfaces: []linodego.LinodeInterfaceCreateOptions{},
+				LinodeInstanceInterfaces: []linodego.LinodeInstanceInterfaceCreateOptions{},
 			},
 			mockSetup: func(mockLinodeClient *mock.MockLinodeClient) {
 				mockLinodeClient.EXPECT().GetVPC(gomock.Any(), 123).Return(&linodego.VPC{
@@ -1169,7 +1162,7 @@ func TestAddVPCInterfaceFromDirectID(t *testing.T) {
 			name:  "Error - getVPCInterfaceConfigFromDirectID returns error with new network interfaces",
 			vpcID: 999,
 			createConfig: &linodego.InstanceCreateOptions{
-				LinodeInterfaces: []linodego.LinodeInterfaceCreateOptions{},
+				LinodeInstanceInterfaces: []linodego.LinodeInstanceInterfaceCreateOptions{},
 			},
 			mockSetup: func(mockLinodeClient *mock.MockLinodeClient) {
 				mockLinodeClient.EXPECT().GetVPC(gomock.Any(), 999).Return(nil, fmt.Errorf("VPC not found"))
@@ -1206,9 +1199,11 @@ func TestAddVPCInterfaceFromDirectID(t *testing.T) {
 			name:  "Success - Interface already exists with new network interfaces",
 			vpcID: 123,
 			createConfig: &linodego.InstanceCreateOptions{
-				LinodeInterfaces: []linodego.LinodeInterfaceCreateOptions{
+				LinodeInstanceInterfaces: []linodego.LinodeInstanceInterfaceCreateOptions{
 					{
-						VPC: &linodego.VPCInterfaceCreateOptions{},
+						LinodeInterfaceCreateOptions: linodego.LinodeInterfaceCreateOptions{
+							VPC: &linodego.VPCInterfaceCreateOptions{},
+						},
 					},
 				},
 			},
@@ -1259,7 +1254,7 @@ func TestAddVPCInterfaceFromDirectID(t *testing.T) {
 
 			// Store original interface count
 			originalIfaceCount := len(tc.createConfig.Interfaces)
-			originalLinodeIfaceCount := len(tc.createConfig.LinodeInterfaces)
+			originalLinodeIfaceCount := len(tc.createConfig.LinodeInstanceInterfaces)
 
 			// Call the function being tested
 			err := addVPCInterfaceFromDirectID(ctx, machineScope, tc.createConfig, logger, tc.vpcID)
@@ -1273,11 +1268,11 @@ func TestAddVPCInterfaceFromDirectID(t *testing.T) {
 				switch {
 				case tc.expectNoLinodeIface:
 					// If Linode interface already existed, count should remain the same
-					require.Len(t, tc.createConfig.LinodeInterfaces, originalLinodeIfaceCount)
+					require.Len(t, tc.createConfig.LinodeInstanceInterfaces, originalLinodeIfaceCount)
 				default:
 					// If Linode interface was added, count should increase
-					require.Len(t, tc.createConfig.LinodeInterfaces, originalLinodeIfaceCount+1)
-					require.NotNil(t, tc.createConfig.LinodeInterfaces[0].VPC)
+					require.Len(t, tc.createConfig.LinodeInstanceInterfaces, originalLinodeIfaceCount+1)
+					require.NotNil(t, tc.createConfig.LinodeInstanceInterfaces[0].VPC)
 				}
 				switch {
 				case tc.expectNoIface:
@@ -1319,7 +1314,7 @@ func TestConfigureVPCInterface(t *testing.T) {
 	}{
 		{
 			name:         "Success - VPCID on machine",
-			machineVPCID: ptr.To(123),
+			machineVPCID: new(123),
 			createConfig: &linodego.InstanceCreateOptions{
 				Interfaces: []linodego.InstanceConfigInterfaceCreateOptions{},
 			},
@@ -1344,9 +1339,9 @@ func TestConfigureVPCInterface(t *testing.T) {
 		},
 		{
 			name:         "Success - VPCID on machine with new network interfaces",
-			machineVPCID: ptr.To(123),
+			machineVPCID: new(123),
 			createConfig: &linodego.InstanceCreateOptions{
-				LinodeInterfaces: []linodego.LinodeInterfaceCreateOptions{},
+				LinodeInstanceInterfaces: []linodego.LinodeInstanceInterfaceCreateOptions{},
 			},
 			mockSetup: func(mockLinodeClient *mock.MockLinodeClient, mockK8sClient *mock.MockK8sClient) {
 				mockLinodeClient.EXPECT().GetVPC(gomock.Any(), 123).Return(&linodego.VPC{
@@ -1369,7 +1364,7 @@ func TestConfigureVPCInterface(t *testing.T) {
 		},
 		{
 			name:         "Success - VPCID on cluster",
-			clusterVPCID: ptr.To(123),
+			clusterVPCID: new(123),
 			createConfig: &linodego.InstanceCreateOptions{
 				Interfaces: []linodego.InstanceConfigInterfaceCreateOptions{},
 			},
@@ -1389,9 +1384,9 @@ func TestConfigureVPCInterface(t *testing.T) {
 		},
 		{
 			name:         "Success - VPCID on cluster with new network interfaces",
-			clusterVPCID: ptr.To(123),
+			clusterVPCID: new(123),
 			createConfig: &linodego.InstanceCreateOptions{
-				LinodeInterfaces: []linodego.LinodeInterfaceCreateOptions{},
+				LinodeInstanceInterfaces: []linodego.LinodeInstanceInterfaceCreateOptions{},
 			},
 			mockSetup: func(mockLinodeClient *mock.MockLinodeClient, mockK8sClient *mock.MockK8sClient) {
 				mockLinodeClient.EXPECT().GetVPC(gomock.Any(), 123).Return(&linodego.VPC{
@@ -1419,7 +1414,7 @@ func TestConfigureVPCInterface(t *testing.T) {
 					Namespace: "default",
 				}, gomock.Any()).DoAndReturn(func(_ context.Context, _ client.ObjectKey, vpc *infrav1alpha2.LinodeVPC, _ ...client.GetOption) error {
 					vpc.Status.Ready = true
-					vpc.Spec.VPCID = ptr.To(123)
+					vpc.Spec.VPCID = new(123)
 					vpc.Spec.Subnets = []infrav1alpha2.VPCSubnetCreateOptions{
 						{
 							SubnetID: subnetID,
@@ -1436,7 +1431,7 @@ func TestConfigureVPCInterface(t *testing.T) {
 			name:   "Success - VPC reference with new network interfaces",
 			vpcRef: vpcRef,
 			createConfig: &linodego.InstanceCreateOptions{
-				LinodeInterfaces: []linodego.LinodeInterfaceCreateOptions{},
+				LinodeInstanceInterfaces: []linodego.LinodeInstanceInterfaceCreateOptions{},
 			},
 			mockSetup: func(mockLinodeClient *mock.MockLinodeClient, mockK8sClient *mock.MockK8sClient) {
 				mockK8sClient.EXPECT().Get(gomock.Any(), client.ObjectKey{
@@ -1444,7 +1439,7 @@ func TestConfigureVPCInterface(t *testing.T) {
 					Namespace: "default",
 				}, gomock.Any()).DoAndReturn(func(_ context.Context, _ client.ObjectKey, vpc *infrav1alpha2.LinodeVPC, _ ...client.GetOption) error {
 					vpc.Status.Ready = true
-					vpc.Spec.VPCID = ptr.To(123)
+					vpc.Spec.VPCID = new(123)
 					vpc.Spec.Subnets = []infrav1alpha2.VPCSubnetCreateOptions{
 						{
 							SubnetID: subnetID,
@@ -1471,7 +1466,7 @@ func TestConfigureVPCInterface(t *testing.T) {
 		{
 			name: "Success - No VPC configuration with new network interfaces",
 			createConfig: &linodego.InstanceCreateOptions{
-				LinodeInterfaces: []linodego.LinodeInterfaceCreateOptions{},
+				LinodeInstanceInterfaces: []linodego.LinodeInstanceInterfaceCreateOptions{},
 			},
 			mockSetup: func(mockLinodeClient *mock.MockLinodeClient, mockK8sClient *mock.MockK8sClient) {
 				// No expectations needed
@@ -1481,7 +1476,7 @@ func TestConfigureVPCInterface(t *testing.T) {
 		},
 		{
 			name:         "Error - VPCID on machine, VPC not found",
-			machineVPCID: ptr.To(999),
+			machineVPCID: new(999),
 			createConfig: &linodego.InstanceCreateOptions{
 				Interfaces: []linodego.InstanceConfigInterfaceCreateOptions{},
 			},
@@ -1493,9 +1488,9 @@ func TestConfigureVPCInterface(t *testing.T) {
 		},
 		{
 			name:         "Error - VPCID on machine, VPC not found with new network interfaces",
-			machineVPCID: ptr.To(999),
+			machineVPCID: new(999),
 			createConfig: &linodego.InstanceCreateOptions{
-				LinodeInterfaces: []linodego.LinodeInterfaceCreateOptions{},
+				LinodeInstanceInterfaces: []linodego.LinodeInstanceInterfaceCreateOptions{},
 			},
 			mockSetup: func(mockLinodeClient *mock.MockLinodeClient, mockK8sClient *mock.MockK8sClient) {
 				mockLinodeClient.EXPECT().GetVPC(gomock.Any(), 999).Return(nil, fmt.Errorf("VPC not found"))
@@ -1505,7 +1500,7 @@ func TestConfigureVPCInterface(t *testing.T) {
 		},
 		{
 			name:         "Error - VPCID on cluster, VPC not found",
-			clusterVPCID: ptr.To(999),
+			clusterVPCID: new(999),
 			createConfig: &linodego.InstanceCreateOptions{
 				Interfaces: []linodego.InstanceConfigInterfaceCreateOptions{},
 			},
@@ -1517,9 +1512,9 @@ func TestConfigureVPCInterface(t *testing.T) {
 		},
 		{
 			name:         "Error - VPCID on cluster, VPC not found with new network interfaces",
-			clusterVPCID: ptr.To(999),
+			clusterVPCID: new(999),
 			createConfig: &linodego.InstanceCreateOptions{
-				LinodeInterfaces: []linodego.LinodeInterfaceCreateOptions{},
+				LinodeInstanceInterfaces: []linodego.LinodeInstanceInterfaceCreateOptions{},
 			},
 			mockSetup: func(mockLinodeClient *mock.MockLinodeClient, mockK8sClient *mock.MockK8sClient) {
 				mockLinodeClient.EXPECT().GetVPC(gomock.Any(), 999).Return(nil, fmt.Errorf("VPC not found"))
@@ -1567,7 +1562,7 @@ func TestConfigureVPCInterface(t *testing.T) {
 
 			// Store original interface count
 			originalIfaceCount := len(tc.createConfig.Interfaces)
-			originalLinodeIfaceCount := len(tc.createConfig.LinodeInterfaces)
+			originalLinodeIfaceCount := len(tc.createConfig.LinodeInstanceInterfaces)
 
 			// Call the function being tested
 			err := configureVPCInterface(ctx, machineScope, tc.createConfig, logger)
@@ -1581,11 +1576,11 @@ func TestConfigureVPCInterface(t *testing.T) {
 				switch {
 				case tc.expectLinodeInterface:
 					// If Linode interface was added, count should increase
-					require.Len(t, tc.createConfig.LinodeInterfaces, originalLinodeIfaceCount+1)
-					require.NotNil(t, tc.createConfig.LinodeInterfaces[0].VPC)
+					require.Len(t, tc.createConfig.LinodeInstanceInterfaces, originalLinodeIfaceCount+1)
+					require.NotNil(t, tc.createConfig.LinodeInstanceInterfaces[0].VPC)
 				default:
 					// If no Linode interface was added, count should remain the same
-					require.Len(t, tc.createConfig.LinodeInterfaces, originalLinodeIfaceCount)
+					require.Len(t, tc.createConfig.LinodeInstanceInterfaces, originalLinodeIfaceCount)
 				}
 				switch {
 				case tc.expectInterface:
@@ -1600,6 +1595,187 @@ func TestConfigureVPCInterface(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestConfigureVPCInterfaceWithExistingLinodeInterfaces(t *testing.T) {
+	t.Parallel()
+
+	t.Run("adds configured VPC when supplied interfaces have no VPC", func(t *testing.T) {
+		t.Parallel()
+
+		ctrl := gomock.NewController(t)
+		linodeClient := mock.NewMockLinodeClient(ctrl)
+		k8sClient := mock.NewMockK8sClient(ctrl)
+		linodeClient.EXPECT().GetVPC(gomock.Any(), 123).Return(&linodego.VPC{
+			ID:      123,
+			Subnets: []linodego.VPCSubnet{{ID: 456, Label: "subnet-1"}},
+		}, nil)
+
+		createConfig := &linodego.InstanceCreateOptions{
+			LinodeInstanceInterfaces: []linodego.LinodeInstanceInterfaceCreateOptions{{
+				LinodeInterfaceCreateOptions: linodego.LinodeInterfaceCreateOptions{
+					Public: &linodego.PublicInterfaceCreateOptions{},
+				},
+			}},
+		}
+		machineScope := &scope.MachineScope{
+			LinodeClient: linodeClient,
+			Client:       k8sClient,
+			LinodeMachine: &infrav1alpha2.LinodeMachine{
+				Spec: infrav1alpha2.LinodeMachineSpec{VPCID: new(123)},
+			},
+			LinodeCluster: &infrav1alpha2.LinodeCluster{},
+		}
+
+		err := configureVPCInterface(t.Context(), machineScope, createConfig, testr.New(t))
+
+		require.NoError(t, err)
+		require.Len(t, createConfig.LinodeInstanceInterfaces, 2)
+		require.NotNil(t, createConfig.LinodeInstanceInterfaces[0].VPC)
+		require.Equal(t, 456, createConfig.LinodeInstanceInterfaces[0].VPC.SubnetID)
+		require.NotNil(t, createConfig.LinodeInstanceInterfaces[1].Public)
+	})
+
+	t.Run("preserves supplied VPC subnet and skips VPC lookup", func(t *testing.T) {
+		t.Parallel()
+
+		ctrl := gomock.NewController(t)
+		linodeClient := mock.NewMockLinodeClient(ctrl)
+		k8sClient := mock.NewMockK8sClient(ctrl)
+
+		const suppliedSubnetID = 789
+		createConfig := &linodego.InstanceCreateOptions{
+			LinodeInstanceInterfaces: []linodego.LinodeInstanceInterfaceCreateOptions{{
+				LinodeInterfaceCreateOptions: linodego.LinodeInterfaceCreateOptions{
+					VPC: &linodego.VPCInterfaceCreateOptions{SubnetID: suppliedSubnetID},
+				},
+			}},
+		}
+		machineScope := &scope.MachineScope{
+			LinodeClient: linodeClient,
+			Client:       k8sClient,
+			LinodeMachine: &infrav1alpha2.LinodeMachine{
+				// This ID would fail lookup if configureVPCInterface tried to resolve it.
+				Spec: infrav1alpha2.LinodeMachineSpec{VPCID: new(999)},
+			},
+			LinodeCluster: &infrav1alpha2.LinodeCluster{},
+		}
+
+		err := configureVPCInterface(t.Context(), machineScope, createConfig, testr.New(t))
+
+		require.NoError(t, err)
+		require.Len(t, createConfig.LinodeInstanceInterfaces, 1)
+		require.NotNil(t, createConfig.LinodeInstanceInterfaces[0].VPC)
+		require.Equal(t, suppliedSubnetID, createConfig.LinodeInstanceInterfaces[0].VPC.SubnetID)
+	})
+
+	t.Run("resolves missing subnet on supplied VPC interface and preserves its settings", func(t *testing.T) {
+		t.Parallel()
+
+		ctrl := gomock.NewController(t)
+		linodeClient := mock.NewMockLinodeClient(ctrl)
+		k8sClient := mock.NewMockK8sClient(ctrl)
+		linodeClient.EXPECT().GetVPC(gomock.Any(), 123).Return(&linodego.VPC{
+			ID:      123,
+			Subnets: []linodego.VPCSubnet{{ID: 456, Label: "subnet-1"}},
+		}, nil)
+
+		ipv6 := &linodego.VPCInterfaceIPv6CreateOptions{IsPublic: new(true)}
+		ipv4 := &linodego.VPCInterfaceIPv4CreateOptions{
+			Ranges: []linodego.VPCInterfaceIPv4RangeCreateOptions{{
+				Range: "192.168.1.1/32",
+			}},
+		}
+		createConfig := &linodego.InstanceCreateOptions{
+			LinodeInstanceInterfaces: []linodego.LinodeInstanceInterfaceCreateOptions{{
+				LinodeInterfaceCreateOptions: linodego.LinodeInterfaceCreateOptions{
+					VPC: &linodego.VPCInterfaceCreateOptions{IPv6: ipv6, IPv4: ipv4},
+				},
+			}},
+		}
+		machineScope := &scope.MachineScope{
+			LinodeClient: linodeClient,
+			Client:       k8sClient,
+			LinodeMachine: &infrav1alpha2.LinodeMachine{
+				Spec: infrav1alpha2.LinodeMachineSpec{VPCID: new(123)},
+			},
+			LinodeCluster: &infrav1alpha2.LinodeCluster{},
+		}
+
+		err := configureVPCInterface(t.Context(), machineScope, createConfig, testr.New(t))
+
+		require.NoError(t, err)
+		require.Len(t, createConfig.LinodeInstanceInterfaces, 1)
+		require.Equal(t, 456, createConfig.LinodeInstanceInterfaces[0].VPC.SubnetID)
+		require.Same(t, ipv6, createConfig.LinodeInstanceInterfaces[0].VPC.IPv6)
+		require.Same(t, ipv4, createConfig.LinodeInstanceInterfaces[0].VPC.IPv4)
+	})
+
+	t.Run("applies machine ipv6Options to supplied VPC interface missing a subnet", func(t *testing.T) {
+		t.Parallel()
+
+		ctrl := gomock.NewController(t)
+		linodeClient := mock.NewMockLinodeClient(ctrl)
+		k8sClient := mock.NewMockK8sClient(ctrl)
+		linodeClient.EXPECT().GetVPC(gomock.Any(), 123).Return(&linodego.VPC{
+			ID: 123,
+			Subnets: []linodego.VPCSubnet{{
+				ID:    456,
+				Label: "subnet-1",
+				IPv6:  []linodego.VPCIPv6Range{{Range: "2001:db8::/52"}},
+			}},
+		}, nil)
+
+		// constructLinodeInterfaceVPC always emits an IPv6 block with IsPublic=false when unset.
+		createConfig := &linodego.InstanceCreateOptions{
+			LinodeInstanceInterfaces: []linodego.LinodeInstanceInterfaceCreateOptions{{
+				LinodeInterfaceCreateOptions: linodego.LinodeInterfaceCreateOptions{
+					VPC: &linodego.VPCInterfaceCreateOptions{
+						IPv6: &linodego.VPCInterfaceIPv6CreateOptions{IsPublic: new(false)},
+					},
+				},
+			}},
+		}
+		machineScope := &scope.MachineScope{
+			LinodeClient: linodeClient,
+			Client:       k8sClient,
+			LinodeMachine: &infrav1alpha2.LinodeMachine{
+				Spec: infrav1alpha2.LinodeMachineSpec{
+					VPCID:       new(123),
+					IPv6Options: &infrav1alpha2.IPv6CreateOptions{IsPublicIPv6: new(true)},
+				},
+			},
+			LinodeCluster: &infrav1alpha2.LinodeCluster{},
+		}
+
+		err := configureVPCInterface(t.Context(), machineScope, createConfig, testr.New(t))
+
+		require.NoError(t, err)
+		require.Equal(t, 456, createConfig.LinodeInstanceInterfaces[0].VPC.SubnetID)
+		require.NotNil(t, createConfig.LinodeInstanceInterfaces[0].VPC.IPv6)
+		require.NotNil(t, createConfig.LinodeInstanceInterfaces[0].VPC.IPv6.IsPublic)
+		require.True(t, *createConfig.LinodeInstanceInterfaces[0].VPC.IPv6.IsPublic)
+	})
+
+	t.Run("errors when subnet is missing and no VPC is configured", func(t *testing.T) {
+		t.Parallel()
+
+		createConfig := &linodego.InstanceCreateOptions{
+			LinodeInstanceInterfaces: []linodego.LinodeInstanceInterfaceCreateOptions{{
+				LinodeInterfaceCreateOptions: linodego.LinodeInterfaceCreateOptions{
+					VPC: &linodego.VPCInterfaceCreateOptions{},
+				},
+			}},
+		}
+		machineScope := &scope.MachineScope{
+			LinodeMachine: &infrav1alpha2.LinodeMachine{},
+			LinodeCluster: &infrav1alpha2.LinodeCluster{},
+		}
+
+		err := configureVPCInterface(t.Context(), machineScope, createConfig, testr.New(t))
+
+		require.ErrorContains(t, err, "no subnet ID")
+	})
 }
 
 func TestGetVPCInterfaceConfig(t *testing.T) {
@@ -1629,7 +1805,7 @@ func TestGetVPCInterfaceConfig(t *testing.T) {
 					Namespace: "default", // Default namespace
 				}, gomock.Any()).DoAndReturn(func(_ context.Context, _ client.ObjectKey, vpc *infrav1alpha2.LinodeVPC, _ ...client.GetOption) error {
 					vpc.Status.Ready = true
-					vpc.Spec.VPCID = ptr.To(123)
+					vpc.Spec.VPCID = new(123)
 					vpc.Spec.Subnets = []infrav1alpha2.VPCSubnetCreateOptions{
 						{
 							SubnetID: 456,
@@ -1661,7 +1837,7 @@ func TestGetVPCInterfaceConfig(t *testing.T) {
 					Namespace: "custom-namespace",
 				}, gomock.Any()).DoAndReturn(func(_ context.Context, _ client.ObjectKey, vpc *infrav1alpha2.LinodeVPC, _ ...client.GetOption) error {
 					vpc.Status.Ready = true
-					vpc.Spec.VPCID = ptr.To(123)
+					vpc.Spec.VPCID = new(123)
 					vpc.Spec.Subnets = []infrav1alpha2.VPCSubnetCreateOptions{
 						{
 							SubnetID: 456,
@@ -1688,7 +1864,7 @@ func TestGetVPCInterfaceConfig(t *testing.T) {
 					Namespace: "default",
 				}, gomock.Any()).DoAndReturn(func(_ context.Context, _ client.ObjectKey, vpc *infrav1alpha2.LinodeVPC, _ ...client.GetOption) error {
 					vpc.Status.Ready = true
-					vpc.Spec.VPCID = ptr.To(123)
+					vpc.Spec.VPCID = new(123)
 					vpc.Spec.Subnets = []infrav1alpha2.VPCSubnetCreateOptions{
 						{
 							SubnetID: 456,
@@ -1722,7 +1898,7 @@ func TestGetVPCInterfaceConfig(t *testing.T) {
 					Namespace: "default",
 				}, gomock.Any()).DoAndReturn(func(_ context.Context, _ client.ObjectKey, vpc *infrav1alpha2.LinodeVPC, _ ...client.GetOption) error {
 					vpc.Status.Ready = true
-					vpc.Spec.VPCID = ptr.To(123)
+					vpc.Spec.VPCID = new(123)
 					vpc.Spec.Subnets = []infrav1alpha2.VPCSubnetCreateOptions{
 						{
 							SubnetID: 456,
@@ -1769,7 +1945,7 @@ func TestGetVPCInterfaceConfig(t *testing.T) {
 					Namespace: "default",
 				}, gomock.Any()).DoAndReturn(func(_ context.Context, _ client.ObjectKey, vpc *infrav1alpha2.LinodeVPC, _ ...client.GetOption) error {
 					vpc.Status.Ready = false
-					vpc.Spec.VPCID = ptr.To(123)
+					vpc.Spec.VPCID = new(123)
 					return nil
 				})
 			},
@@ -1789,7 +1965,7 @@ func TestGetVPCInterfaceConfig(t *testing.T) {
 					Namespace: "default",
 				}, gomock.Any()).DoAndReturn(func(_ context.Context, _ client.ObjectKey, vpc *infrav1alpha2.LinodeVPC, _ ...client.GetOption) error {
 					vpc.Status.Ready = true
-					vpc.Spec.VPCID = ptr.To(123)
+					vpc.Spec.VPCID = new(123)
 					vpc.Spec.Subnets = []infrav1alpha2.VPCSubnetCreateOptions{}
 					return nil
 				})
@@ -1811,7 +1987,7 @@ func TestGetVPCInterfaceConfig(t *testing.T) {
 					Namespace: "default",
 				}, gomock.Any()).DoAndReturn(func(_ context.Context, _ client.ObjectKey, vpc *infrav1alpha2.LinodeVPC, _ ...client.GetOption) error {
 					vpc.Status.Ready = true
-					vpc.Spec.VPCID = ptr.To(123)
+					vpc.Spec.VPCID = new(123)
 					vpc.Spec.Subnets = []infrav1alpha2.VPCSubnetCreateOptions{
 						{
 							SubnetID: 456,
@@ -1855,8 +2031,8 @@ func TestGetVPCInterfaceConfig(t *testing.T) {
 					},
 					Spec: infrav1alpha2.LinodeMachineSpec{
 						IPv6Options: &infrav1alpha2.IPv6CreateOptions{
-							EnableSLAAC:  ptr.To(true),
-							IsPublicIPv6: ptr.To(true),
+							EnableSLAAC:  new(true),
+							IsPublicIPv6: new(true),
 						},
 					},
 				},
@@ -1891,7 +2067,7 @@ func TestGetVPCLinodeInterfaceConfig(t *testing.T) {
 	testCases := []struct {
 		name                  string
 		vpcRef                *corev1.ObjectReference
-		linodeInterfaces      []linodego.LinodeInterfaceCreateOptions
+		linodeInterfaces      []linodego.LinodeInstanceInterfaceCreateOptions
 		subnetName            string
 		mockSetup             func(mockK8sClient *mock.MockK8sClient)
 		expectErr             bool
@@ -1904,14 +2080,14 @@ func TestGetVPCLinodeInterfaceConfig(t *testing.T) {
 			vpcRef: &corev1.ObjectReference{
 				Name: "test-vpc",
 			},
-			linodeInterfaces: []linodego.LinodeInterfaceCreateOptions{},
+			linodeInterfaces: []linodego.LinodeInstanceInterfaceCreateOptions{},
 			mockSetup: func(mockK8sClient *mock.MockK8sClient) {
 				mockK8sClient.EXPECT().Get(gomock.Any(), client.ObjectKey{
 					Name:      "test-vpc",
 					Namespace: "default", // Default namespace
 				}, gomock.Any()).DoAndReturn(func(_ context.Context, _ client.ObjectKey, vpc *infrav1alpha2.LinodeVPC, _ ...client.GetOption) error {
 					vpc.Status.Ready = true
-					vpc.Spec.VPCID = ptr.To(123)
+					vpc.Spec.VPCID = new(123)
 					vpc.Spec.Subnets = []infrav1alpha2.VPCSubnetCreateOptions{
 						{
 							SubnetID: 456,
@@ -1936,14 +2112,14 @@ func TestGetVPCLinodeInterfaceConfig(t *testing.T) {
 				Name:      "test-vpc",
 				Namespace: "custom-namespace",
 			},
-			linodeInterfaces: []linodego.LinodeInterfaceCreateOptions{},
+			linodeInterfaces: []linodego.LinodeInstanceInterfaceCreateOptions{},
 			mockSetup: func(mockK8sClient *mock.MockK8sClient) {
 				mockK8sClient.EXPECT().Get(gomock.Any(), client.ObjectKey{
 					Name:      "test-vpc",
 					Namespace: "custom-namespace",
 				}, gomock.Any()).DoAndReturn(func(_ context.Context, _ client.ObjectKey, vpc *infrav1alpha2.LinodeVPC, _ ...client.GetOption) error {
 					vpc.Status.Ready = true
-					vpc.Spec.VPCID = ptr.To(123)
+					vpc.Spec.VPCID = new(123)
 					vpc.Spec.Subnets = []infrav1alpha2.VPCSubnetCreateOptions{
 						{
 							SubnetID: 456,
@@ -1963,14 +2139,14 @@ func TestGetVPCLinodeInterfaceConfig(t *testing.T) {
 				Name: "test-vpc",
 			},
 			subnetName:       "subnet-2",
-			linodeInterfaces: []linodego.LinodeInterfaceCreateOptions{},
+			linodeInterfaces: []linodego.LinodeInstanceInterfaceCreateOptions{},
 			mockSetup: func(mockK8sClient *mock.MockK8sClient) {
 				mockK8sClient.EXPECT().Get(gomock.Any(), client.ObjectKey{
 					Name:      "test-vpc",
 					Namespace: "default",
 				}, gomock.Any()).DoAndReturn(func(_ context.Context, _ client.ObjectKey, vpc *infrav1alpha2.LinodeVPC, _ ...client.GetOption) error {
 					vpc.Status.Ready = true
-					vpc.Spec.VPCID = ptr.To(123)
+					vpc.Spec.VPCID = new(123)
 					vpc.Spec.Subnets = []infrav1alpha2.VPCSubnetCreateOptions{
 						{
 							SubnetID: 456,
@@ -1993,9 +2169,11 @@ func TestGetVPCLinodeInterfaceConfig(t *testing.T) {
 			vpcRef: &corev1.ObjectReference{
 				Name: "test-vpc",
 			},
-			linodeInterfaces: []linodego.LinodeInterfaceCreateOptions{
+			linodeInterfaces: []linodego.LinodeInstanceInterfaceCreateOptions{
 				{
-					VPC: &linodego.VPCInterfaceCreateOptions{},
+					LinodeInterfaceCreateOptions: linodego.LinodeInterfaceCreateOptions{
+						VPC: &linodego.VPCInterfaceCreateOptions{},
+					},
 				},
 			},
 			mockSetup: func(mockK8sClient *mock.MockK8sClient) {
@@ -2004,7 +2182,7 @@ func TestGetVPCLinodeInterfaceConfig(t *testing.T) {
 					Namespace: "default",
 				}, gomock.Any()).DoAndReturn(func(_ context.Context, _ client.ObjectKey, vpc *infrav1alpha2.LinodeVPC, _ ...client.GetOption) error {
 					vpc.Status.Ready = true
-					vpc.Spec.VPCID = ptr.To(123)
+					vpc.Spec.VPCID = new(123)
 					vpc.Spec.Subnets = []infrav1alpha2.VPCSubnetCreateOptions{
 						{
 							SubnetID: 456,
@@ -2028,7 +2206,7 @@ func TestGetVPCLinodeInterfaceConfig(t *testing.T) {
 			vpcRef: &corev1.ObjectReference{
 				Name: "nonexistent-vpc",
 			},
-			linodeInterfaces: []linodego.LinodeInterfaceCreateOptions{},
+			linodeInterfaces: []linodego.LinodeInstanceInterfaceCreateOptions{},
 			mockSetup: func(mockK8sClient *mock.MockK8sClient) {
 				mockK8sClient.EXPECT().Get(gomock.Any(), client.ObjectKey{
 					Name:      "nonexistent-vpc",
@@ -2044,14 +2222,14 @@ func TestGetVPCLinodeInterfaceConfig(t *testing.T) {
 			vpcRef: &corev1.ObjectReference{
 				Name: "test-vpc",
 			},
-			linodeInterfaces: []linodego.LinodeInterfaceCreateOptions{},
+			linodeInterfaces: []linodego.LinodeInstanceInterfaceCreateOptions{},
 			mockSetup: func(mockK8sClient *mock.MockK8sClient) {
 				mockK8sClient.EXPECT().Get(gomock.Any(), client.ObjectKey{
 					Name:      "test-vpc",
 					Namespace: "default",
 				}, gomock.Any()).DoAndReturn(func(_ context.Context, _ client.ObjectKey, vpc *infrav1alpha2.LinodeVPC, _ ...client.GetOption) error {
 					vpc.Status.Ready = false
-					vpc.Spec.VPCID = ptr.To(123)
+					vpc.Spec.VPCID = new(123)
 					return nil
 				})
 			},
@@ -2064,14 +2242,14 @@ func TestGetVPCLinodeInterfaceConfig(t *testing.T) {
 			vpcRef: &corev1.ObjectReference{
 				Name: "test-vpc",
 			},
-			linodeInterfaces: []linodego.LinodeInterfaceCreateOptions{},
+			linodeInterfaces: []linodego.LinodeInstanceInterfaceCreateOptions{},
 			mockSetup: func(mockK8sClient *mock.MockK8sClient) {
 				mockK8sClient.EXPECT().Get(gomock.Any(), client.ObjectKey{
 					Name:      "test-vpc",
 					Namespace: "default",
 				}, gomock.Any()).DoAndReturn(func(_ context.Context, _ client.ObjectKey, vpc *infrav1alpha2.LinodeVPC, _ ...client.GetOption) error {
 					vpc.Status.Ready = true
-					vpc.Spec.VPCID = ptr.To(123)
+					vpc.Spec.VPCID = new(123)
 					vpc.Spec.Subnets = []infrav1alpha2.VPCSubnetCreateOptions{}
 					return nil
 				})
@@ -2086,14 +2264,14 @@ func TestGetVPCLinodeInterfaceConfig(t *testing.T) {
 				Name: "test-vpc",
 			},
 			subnetName:       "nonexistent-subnet",
-			linodeInterfaces: []linodego.LinodeInterfaceCreateOptions{},
+			linodeInterfaces: []linodego.LinodeInstanceInterfaceCreateOptions{},
 			mockSetup: func(mockK8sClient *mock.MockK8sClient) {
 				mockK8sClient.EXPECT().Get(gomock.Any(), client.ObjectKey{
 					Name:      "test-vpc",
 					Namespace: "default",
 				}, gomock.Any()).DoAndReturn(func(_ context.Context, _ client.ObjectKey, vpc *infrav1alpha2.LinodeVPC, _ ...client.GetOption) error {
 					vpc.Status.Ready = true
-					vpc.Spec.VPCID = ptr.To(123)
+					vpc.Spec.VPCID = new(123)
 					vpc.Spec.Subnets = []infrav1alpha2.VPCSubnetCreateOptions{
 						{
 							SubnetID: 456,
@@ -2137,8 +2315,8 @@ func TestGetVPCLinodeInterfaceConfig(t *testing.T) {
 					},
 					Spec: infrav1alpha2.LinodeMachineSpec{
 						IPv6Options: &infrav1alpha2.IPv6CreateOptions{
-							EnableSLAAC:  ptr.To(true),
-							IsPublicIPv6: ptr.To(true),
+							EnableSLAAC:  new(true),
+							IsPublicIPv6: new(true),
 						},
 					},
 				},
@@ -2318,7 +2496,7 @@ func TestBuildInstanceAddrs(t *testing.T) {
 			expects: func(mockClient *mock.MockLinodeClient) {
 				mockClient.EXPECT().GetInstanceIPAddresses(gomock.Any(), 123).Return(&linodego.InstanceIPAddressResponse{
 					IPv4: &linodego.InstanceIPv4Response{
-						Public: []*linodego.InstanceIP{{Address: "172.0.0.2"}},
+						Public: []linodego.InstanceIP{{Address: "172.0.0.2"}},
 					},
 					IPv6: &linodego.InstanceIPv6Response{
 						SLAAC: &linodego.InstanceIP{Address: "fd00::"},
@@ -2345,8 +2523,8 @@ func TestBuildInstanceAddrs(t *testing.T) {
 			expects: func(mockClient *mock.MockLinodeClient) {
 				mockClient.EXPECT().GetInstanceIPAddresses(gomock.Any(), 123).Return(&linodego.InstanceIPAddressResponse{
 					IPv4: &linodego.InstanceIPv4Response{
-						Public:  []*linodego.InstanceIP{{Address: "172.0.0.2"}},
-						Private: []*linodego.InstanceIP{{Address: "192.168.0.2"}},
+						Public:  []linodego.InstanceIP{{Address: "172.0.0.2"}},
+						Private: []linodego.InstanceIP{{Address: "192.168.0.2"}},
 					},
 					IPv6: &linodego.InstanceIPv6Response{
 						SLAAC: &linodego.InstanceIP{Address: "fd00::"},
@@ -2374,8 +2552,8 @@ func TestBuildInstanceAddrs(t *testing.T) {
 				vpcAddress := "10.0.0.5"
 				mockClient.EXPECT().GetInstanceIPAddresses(gomock.Any(), 123).Return(&linodego.InstanceIPAddressResponse{
 					IPv4: &linodego.InstanceIPv4Response{
-						Public: []*linodego.InstanceIP{{Address: "172.0.0.2"}},
-						VPC:    []*linodego.VPCIP{{Address: &vpcAddress}},
+						Public: []linodego.InstanceIP{{Address: "172.0.0.2"}},
+						VPC:    []linodego.VPCIP{{Address: &vpcAddress}},
 					},
 					IPv6: &linodego.InstanceIPv6Response{
 						SLAAC: &linodego.InstanceIP{Address: "fd00::"},
@@ -2402,7 +2580,7 @@ func TestBuildInstanceAddrs(t *testing.T) {
 				isPublic := true
 				mockClient.EXPECT().GetInstanceIPAddresses(gomock.Any(), 123).Return(&linodego.InstanceIPAddressResponse{
 					IPv4: &linodego.InstanceIPv4Response{
-						Public: []*linodego.InstanceIP{{Address: "172.0.0.2"}},
+						Public: []linodego.InstanceIP{{Address: "172.0.0.2"}},
 					},
 					IPv6: &linodego.InstanceIPv6Response{
 						SLAAC: &linodego.InstanceIP{Address: "fd00::"},
@@ -2436,7 +2614,7 @@ func TestBuildInstanceAddrs(t *testing.T) {
 				isPublic := false
 				mockClient.EXPECT().GetInstanceIPAddresses(gomock.Any(), 123).Return(&linodego.InstanceIPAddressResponse{
 					IPv4: &linodego.InstanceIPv4Response{
-						Public: []*linodego.InstanceIP{{Address: "172.0.0.2"}},
+						Public: []linodego.InstanceIP{{Address: "172.0.0.2"}},
 					},
 					IPv6: &linodego.InstanceIPv6Response{
 						SLAAC: &linodego.InstanceIP{Address: "fd00::"},
@@ -2481,7 +2659,7 @@ func TestBuildInstanceAddrs(t *testing.T) {
 			expects: func(mockClient *mock.MockLinodeClient) {
 				mockClient.EXPECT().GetInstanceIPAddresses(gomock.Any(), 123).Return(&linodego.InstanceIPAddressResponse{
 					IPv4: &linodego.InstanceIPv4Response{
-						Public: []*linodego.InstanceIP{},
+						Public: []linodego.InstanceIP{},
 					},
 					IPv6: &linodego.InstanceIPv6Response{
 						SLAAC: &linodego.InstanceIP{Address: "fd00::"},
@@ -2504,7 +2682,7 @@ func TestBuildInstanceAddrs(t *testing.T) {
 			expects: func(mockClient *mock.MockLinodeClient) {
 				mockClient.EXPECT().GetInstanceIPAddresses(gomock.Any(), 123).Return(&linodego.InstanceIPAddressResponse{
 					IPv4: &linodego.InstanceIPv4Response{
-						Public: []*linodego.InstanceIP{{Address: "172.0.0.2"}},
+						Public: []linodego.InstanceIP{{Address: "172.0.0.2"}},
 					},
 					IPv6: nil,
 				}, nil)
@@ -2525,7 +2703,7 @@ func TestBuildInstanceAddrs(t *testing.T) {
 			expects: func(mockClient *mock.MockLinodeClient) {
 				mockClient.EXPECT().GetInstanceIPAddresses(gomock.Any(), 123).Return(&linodego.InstanceIPAddressResponse{
 					IPv4: &linodego.InstanceIPv4Response{
-						Public: []*linodego.InstanceIP{{Address: "172.0.0.2"}},
+						Public: []linodego.InstanceIP{{Address: "172.0.0.2"}},
 					},
 					IPv6: &linodego.InstanceIPv6Response{
 						SLAAC: nil,
@@ -2564,7 +2742,7 @@ func TestBuildInstanceAddrs(t *testing.T) {
 			expects: func(mockClient *mock.MockLinodeClient) {
 				mockClient.EXPECT().GetInstanceIPAddresses(gomock.Any(), 123).Return(&linodego.InstanceIPAddressResponse{
 					IPv4: &linodego.InstanceIPv4Response{
-						Public: []*linodego.InstanceIP{{Address: "172.0.0.2"}},
+						Public: []linodego.InstanceIP{{Address: "172.0.0.2"}},
 					},
 					IPv6: &linodego.InstanceIPv6Response{
 						SLAAC: &linodego.InstanceIP{Address: "fd00::"},
@@ -2599,7 +2777,7 @@ func TestBuildInstanceAddrs(t *testing.T) {
 			expects: func(mockClient *mock.MockLinodeClient) {
 				mockClient.EXPECT().GetInstanceIPAddresses(gomock.Any(), 123).Return(&linodego.InstanceIPAddressResponse{
 					IPv4: &linodego.InstanceIPv4Response{
-						Public: []*linodego.InstanceIP{{Address: "172.0.0.2"}},
+						Public: []linodego.InstanceIP{{Address: "172.0.0.2"}},
 					},
 					IPv6: &linodego.InstanceIPv6Response{
 						SLAAC: &linodego.InstanceIP{Address: "fd00::"},
@@ -2641,7 +2819,7 @@ func TestBuildInstanceAddrs(t *testing.T) {
 			expects: func(mockClient *mock.MockLinodeClient) {
 				mockClient.EXPECT().GetInstanceIPAddresses(gomock.Any(), 123).Return(&linodego.InstanceIPAddressResponse{
 					IPv4: &linodego.InstanceIPv4Response{
-						Public: []*linodego.InstanceIP{{Address: "172.0.0.2"}},
+						Public: []linodego.InstanceIP{{Address: "172.0.0.2"}},
 					},
 					IPv6: &linodego.InstanceIPv6Response{
 						SLAAC: &linodego.InstanceIP{Address: "fd00::"},
@@ -2673,9 +2851,9 @@ func TestBuildInstanceAddrs(t *testing.T) {
 				vpcAddr2 := "10.0.0.6"
 				mockClient.EXPECT().GetInstanceIPAddresses(gomock.Any(), 123).Return(&linodego.InstanceIPAddressResponse{
 					IPv4: &linodego.InstanceIPv4Response{
-						Public:  []*linodego.InstanceIP{{Address: "172.0.0.2"}},
-						Private: []*linodego.InstanceIP{{Address: "192.168.0.2"}},
-						VPC: []*linodego.VPCIP{
+						Public:  []linodego.InstanceIP{{Address: "172.0.0.2"}},
+						Private: []linodego.InstanceIP{{Address: "192.168.0.2"}},
+						VPC: []linodego.VPCIP{
 							{Address: &vpcAddr1},
 							{Address: &vpcAddr2},
 						},
@@ -2707,8 +2885,8 @@ func TestBuildInstanceAddrs(t *testing.T) {
 				emptyAddr := ""
 				mockClient.EXPECT().GetInstanceIPAddresses(gomock.Any(), 123).Return(&linodego.InstanceIPAddressResponse{
 					IPv4: &linodego.InstanceIPv4Response{
-						Public: []*linodego.InstanceIP{{Address: "172.0.0.2"}},
-						VPC: []*linodego.VPCIP{
+						Public: []linodego.InstanceIP{{Address: "172.0.0.2"}},
+						VPC: []linodego.VPCIP{
 							{Address: &vpcAddr1},
 							{Address: &emptyAddr},
 							{Address: nil},
@@ -2743,4 +2921,155 @@ func TestBuildInstanceAddrs(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestConfigureFirewallWithRDMAVPCInterface(t *testing.T) {
+	t.Parallel()
+
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	mockK8sClient := mock.NewMockK8sClient(ctrl)
+	firewallID := 3350161
+
+	mockK8sClient.EXPECT().Get(gomock.Any(), client.ObjectKey{Name: "test-firewall", Namespace: "default"}, gomock.Any()).
+		DoAndReturn(func(_ context.Context, _ client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
+			linodeFirewall, ok := obj.(*infrav1alpha2.LinodeFirewall)
+			if !ok {
+				return fmt.Errorf("expected *LinodeFirewall, got %T", obj)
+			}
+			linodeFirewall.Spec.FirewallID = &firewallID
+			return nil
+		})
+
+	machineScope := &scope.MachineScope{
+		Client: mockK8sClient,
+		LinodeMachine: &infrav1alpha2.LinodeMachine{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "default"},
+			Spec: infrav1alpha2.LinodeMachineSpec{
+				FirewallRef: &corev1.ObjectReference{Name: "test-firewall"},
+			},
+		},
+	}
+
+	createConfig := &linodego.InstanceCreateOptions{
+		LinodeInstanceInterfaces: []linodego.LinodeInstanceInterfaceCreateOptions{
+			{
+				RDMAVPC: &linodego.RDMAVPCInterfaceCreateOptions{SubnetID: 10},
+			},
+			{
+				LinodeInterfaceCreateOptions: linodego.LinodeInterfaceCreateOptions{
+					VPC: &linodego.VPCInterfaceCreateOptions{SubnetID: 11},
+				},
+			},
+		},
+	}
+
+	err := configureFirewall(t.Context(), machineScope, createConfig, testr.New(t))
+	require.NoError(t, err)
+
+	require.Equal(t, firewallID, createConfig.FirewallID)
+	require.NotNil(t, createConfig.LinodeInstanceInterfaces[0].FirewallID)
+	require.Equal(t, rdmaInterfaceFirewallDisabled, *createConfig.LinodeInstanceInterfaces[0].FirewallID)
+	require.NotNil(t, createConfig.LinodeInstanceInterfaces[1].FirewallID)
+	require.Equal(t, firewallID, *createConfig.LinodeInstanceInterfaces[1].FirewallID)
+}
+
+func TestConstructLinodeInterfaceCreateOptsRDMAVPC(t *testing.T) {
+	t.Parallel()
+
+	// An rdmaVPC entry in linodeInterfaces should produce a LinodeInstanceInterfaceCreateOptions
+	// with RDMAVPC set and IPv4.Addresses[0].Address == "auto". The LinodeInterfaceCreateOptions
+	// embedded field must be left empty (no VPC/Public/VLAN fields set).
+	subnetID := 42
+	input := []infrav1alpha2.LinodeInterfaceCreateOptions{
+		{
+			RDMAVPC: &infrav1alpha2.RDMAVPCInterfaceSpec{SubnetID: &subnetID},
+		},
+	}
+
+	result := constructLinodeInterfaceCreateOpts(input)
+
+	require.Len(t, result, 1)
+	iface := result[0]
+	require.NotNil(t, iface.RDMAVPC)
+	require.Equal(t, 42, iface.RDMAVPC.SubnetID)
+	require.NotNil(t, iface.RDMAVPC.IPv4)
+	require.Len(t, iface.RDMAVPC.IPv4.Addresses, 1)
+	require.Equal(t, "auto", iface.RDMAVPC.IPv4.Addresses[0].Address)
+	// LinodeInterfaceCreateOptions embedded fields should be zero — no VPC/Public/VLAN set.
+	require.Nil(t, iface.VPC)
+	require.Nil(t, iface.Public)
+	require.Nil(t, iface.VLAN)
+}
+
+func TestResolveLinodeInterfaceRDMASubnetRefs(t *testing.T) {
+	t.Parallel()
+
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	mockK8sClient := mock.NewMockK8sClient(ctrl)
+	vpcRef := &corev1.ObjectReference{
+		APIVersion: "infrastructure.cluster.x-k8s.io/v1alpha2",
+		Kind:       "LinodeVPC",
+		Name:       "rdma-vpc",
+		Namespace:  "default",
+	}
+
+	// Both vpcRef entries point at the same VPC — the resolver caches the lookup so only one
+	// k8s Get is made.
+	mockK8sClient.EXPECT().Get(gomock.Any(), client.ObjectKey{Name: "rdma-vpc", Namespace: "default"}, gomock.Any()).
+		DoAndReturn(func(_ context.Context, _ client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
+			vpc, ok := obj.(*infrav1alpha2.LinodeVPC)
+			if !ok {
+				return fmt.Errorf("expected *LinodeVPC, got %T", obj)
+			}
+			vpc.Status.Ready = true
+			vpc.Spec.VPCID = new(200)
+			vpc.Spec.Subnets = []infrav1alpha2.VPCSubnetCreateOptions{
+				{Label: "gpu-0", SubnetID: 10},
+				{Label: "gpu-1", SubnetID: 11},
+			}
+			return nil
+		}).Times(1)
+
+	subnetID := 99
+	interfaces := []infrav1alpha2.LinodeInterfaceCreateOptions{
+		// Direct subnetID entry — must pass through unchanged.
+		{RDMAVPC: &infrav1alpha2.RDMAVPCInterfaceSpec{SubnetID: &subnetID}},
+		// vpcRef+subnetName entries — resolved via k8s lookup.
+		{RDMAVPC: &infrav1alpha2.RDMAVPCInterfaceSpec{VPCRef: vpcRef, SubnetName: "gpu-0"}},
+		{RDMAVPC: &infrav1alpha2.RDMAVPCInterfaceSpec{VPCRef: vpcRef, SubnetName: "gpu-1"}},
+	}
+
+	machineScope := &scope.MachineScope{
+		Client:        mockK8sClient,
+		LinodeMachine: &infrav1alpha2.LinodeMachine{ObjectMeta: metav1.ObjectMeta{Namespace: "default"}},
+		LinodeCluster: &infrav1alpha2.LinodeCluster{},
+	}
+
+	resolved, err := resolveLinodeInterfaceRDMASubnetRefs(t.Context(), machineScope, testr.New(t), interfaces)
+	require.NoError(t, err)
+	require.Len(t, resolved, 3)
+
+	// Entry 0: direct subnetID unchanged.
+	require.NotNil(t, resolved[0].RDMAVPC.SubnetID)
+	require.Equal(t, 99, *resolved[0].RDMAVPC.SubnetID)
+	require.Nil(t, resolved[0].RDMAVPC.VPCRef)
+
+	// Entry 1: gpu-0 → subnetID 10, vpcRef cleared.
+	require.NotNil(t, resolved[1].RDMAVPC.SubnetID)
+	require.Equal(t, 10, *resolved[1].RDMAVPC.SubnetID)
+	require.Nil(t, resolved[1].RDMAVPC.VPCRef)
+	require.Empty(t, resolved[1].RDMAVPC.SubnetName)
+
+	// Entry 2: gpu-1 → subnetID 11, vpcRef cleared.
+	require.NotNil(t, resolved[2].RDMAVPC.SubnetID)
+	require.Equal(t, 11, *resolved[2].RDMAVPC.SubnetID)
+	require.Nil(t, resolved[2].RDMAVPC.VPCRef)
+
+	// Original slice must not be mutated.
+	require.Nil(t, interfaces[1].RDMAVPC.SubnetID)
+	require.NotNil(t, interfaces[1].RDMAVPC.VPCRef)
 }

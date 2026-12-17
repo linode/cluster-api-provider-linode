@@ -17,6 +17,8 @@ spec:
     - name: name
       # Format a generic resource name
       value: (trim((truncate(($run), `29`)), '-'))
+    - name: missingSecretName
+      value: (join('-', ['missing-secret', random('[0-9a-z]{5}')]))
   template: true
   steps:
     - name: Check if CAPL provider resources exist
@@ -63,3 +65,24 @@ spec:
               - check:
                   ($error != null): true
                   (contains($error, $name)): true
+    - name: Missing Secret skips API validation
+      try:
+        - apply:
+            file: missing-secret-linodecluster.yaml
+        - assert:
+            file: assert-missing-secret-linodecluster.yaml
+    - name: Missing Secret retains local validation
+      try:
+        - apply:
+            file: invalid-local-missing-secret-linodecluster.yaml
+            expect:
+              - check:
+                  ($error != null): true
+                  (contains($error, 'Cannot specify both VPCID and VPCRef')): true
+    - name: Delete LinodeCluster with missing Secret
+      try:
+        - delete:
+            ref:
+              apiVersion: infrastructure.cluster.x-k8s.io/v1alpha2
+              kind: LinodeCluster
+              name: ($missingSecretName)

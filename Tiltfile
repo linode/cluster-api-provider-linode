@@ -4,6 +4,7 @@ load("ext://namespace", "namespace_create")
 load("ext://restart_process", "docker_build_with_restart")
 load("ext://secret", "secret_from_dict")
 load("ext://base64", "decode_base64")
+load("ext://ko", "ko_build")
 update_settings(k8s_upsert_timeout_secs=120)
 
 if os.getenv("USE_CAPI_OPERATOR", "false") == "true":
@@ -32,7 +33,7 @@ if os.getenv("USE_CAPI_OPERATOR", "false") == "true":
         flags=[
           "--create-namespace",
           "--wait",
-          "--version=0.14.0",
+          "--version=0.27.0",
         ],
         resource_deps=["capi-operator-repo", "cert-manager"],
         labels=["CAPI"],
@@ -108,7 +109,7 @@ else:
     local_resource(
         'capi-controller-manager',
         cmd="EXP_CLUSTER_RESOURCE_SET=true CLUSTER_TOPOLOGY=true EXP_KUBEADM_BOOTSTRAP_FORMAT_IGNITION=true clusterctl init --addon helm --core cluster-api:${capi_version} --bootstrap kubeadm:${capi_version},k3s:${k3s_version},rke2:${rke2_version} --control-plane kubeadm:${capi_version},k3s:${k3s_version},rke2:${rke2_version} --config ./hack/clusterctl.yaml",
-        env={'capi_version': os.getenv("CAPI_VERSION", "v1.11.1"), 'k3s_version': os.getenv("K3S_VERSION", "v0.3.0"), 'rke2_version': os.getenv("RKE2_VERSION", "v0.20.1")},
+        env={'capi_version': os.getenv("CAPI_VERSION", "v1.13.3"), 'k3s_version': os.getenv("K3S_VERSION", "v0.4.0"), 'rke2_version': os.getenv("RKE2_VERSION", "v0.25.0")},
     )
 
 capl_resources = [
@@ -154,6 +155,7 @@ capl_resources = [
 ]
 capl_deps = ["capi-controller-manager"]
 debug = os.getenv("CAPL_DEBUG", "false")
+skip_ko_build = os.getenv("SKIP_KO_BUILD", "false") == "true"
 # debug setting
 if debug == "true":
     local_resource(
@@ -166,15 +168,15 @@ if debug == "true":
     docker_build_with_restart(
         "docker.io/linode/cluster-api-provider-linode",
         context=".",
-        dockerfile_contents="""FROM golang:1.22
+        dockerfile_contents="""FROM golang:1.27
         RUN go install github.com/go-delve/delve/cmd/dlv@latest
-        COPY bin/manager /manager
+        COPY bin/manager /ko-app/cmd
         WORKDIR /""",
         only=("bin/manager"),
         build_args={"VERSION": os.getenv("VERSION", "")},
-        entrypoint="$GOPATH/bin/dlv --listen=:40000 --continue --accept-multiclient --api-version=2 --headless=true exec /manager",
+        entrypoint="$GOPATH/bin/dlv --listen=:40000 --continue --accept-multiclient --api-version=2 --headless=true exec /ko-app/cmd",
         live_update=[
-            sync("./bin/manager", "/manager"),
+            sync("./bin/manager", "/ko-app/cmd"),
         ],
     )
     capl_deps.append("capl-compile")
@@ -204,6 +206,10 @@ for resource in manager_yaml:
         resource["spec"]["template"]["spec"].pop("securityContext")
         for container in resource["spec"]["template"]["spec"]["containers"]:
             container.pop("securityContext")
+            if debug != "true" and not skip_ko_build:
+                env = container.setdefault("env", [])
+                if not any([entry["name"] == "OTEL_TRACES_EXPORTER" for entry in env]):
+                    env.append({"name": "OTEL_TRACES_EXPORTER", "value": "none"})
             timeout_value = os.getenv("LINODE_CLIENT_TIMEOUT")
             if timeout_value:
                 env = container.setdefault("env", [])
@@ -214,13 +220,34 @@ for resource in manager_yaml:
 
 k8s_yaml(encode_yaml_stream(manager_yaml))
 
-if os.getenv("SKIP_DOCKER_BUILD", "false") != "true" and debug != "true":
-    docker_build(
+if not skip_ko_build and debug != "true":
+    nodes = decode_json(
+        local(
+            ["kubectl", "--context", k8s_context(), "get", "nodes", "-o", "json"],
+            quiet=True,
+        )
+    )
+    target_platform = "linux/" + nodes["items"][0]["status"]["nodeInfo"]["architecture"]
+    ko_build(
         "docker.io/linode/cluster-api-provider-linode",
-        context=".",
-        only=("Dockerfile", "Makefile", "vendor", "go.mod", "go.sum",
-        "./api", "./clients", "./cloud", "./cmd", "./internal", "./observability", "./util", "./version"),
-        build_args={"VERSION": os.getenv("VERSION", "")},
+        "./cmd",
+        deps=[
+            "Makefile",
+            ".ko.yaml",
+            "go.mod",
+            "go.sum",
+            "./api",
+            "./clients",
+            "./cloud",
+            "./cmd",
+            "./internal",
+            "./observability",
+            "./util",
+            "./version",
+        ],
+        env={
+            "KO_DEFAULTPLATFORMS": target_platform,
+        },
     )
 
 k8s_resource(

@@ -20,13 +20,14 @@ import (
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
-	"github.com/linode/linodego"
+	"github.com/linode/linodego/v3"
 	corev1 "k8s.io/api/core/v1"
+	"sigs.k8s.io/cluster-api/util/patch"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
-	infrav1alpha2 "github.com/linode/cluster-api-provider-linode/api/v1alpha2"
 	"github.com/linode/cluster-api-provider-linode/clients"
+	secretcredentials "github.com/linode/cluster-api-provider-linode/internal/credentials"
 	"github.com/linode/cluster-api-provider-linode/observability/wrappers/linodeclient"
 	"github.com/linode/cluster-api-provider-linode/version"
 )
@@ -40,6 +41,20 @@ const (
 
 	// defaultObjectStorageSignedUrlExpiry is the default expiration for Object Storage signed URls
 	defaultObjectStorageSignedUrlExpiry = 15 * time.Minute
+)
+
+// ActionType defines the type of action being performed on the resource.
+type ActionType uint
+
+const (
+	// ActionTypeUnknown indicates that the action being performed is unknown or not specified.
+	ActionTypeUnknown ActionType = iota
+	// ActionTypeCreate indicates that the action being performed is a create operation.
+	ActionTypeCreate
+	// ActionTypeUpdate indicates that the action being performed is an update operation.
+	ActionTypeUpdate
+	// ActionTypeDelete indicates that the action being performed is a delete operation.
+	ActionTypeDelete
 )
 
 type Option struct {
@@ -60,6 +75,18 @@ type ClientConfig struct {
 	RootCertificatePath string
 
 	Timeout time.Duration
+}
+
+func initScopeClients(config ClientConfig, object client.Object, k8sClient clients.K8sClient) (clients.LinodeClient, *patch.Helper, error) {
+	linodeClient, err := CreateLinodeClient(config, WithRetryCount(0))
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to create linode client: %w", err)
+	}
+	helper, err := patch.NewHelper(object, k8sClient)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to init patch helper: %w", err)
+	}
+	return linodeClient, helper, nil
 }
 
 func CreateLinodeClient(config ClientConfig, opts ...Option) (clients.LinodeClient, error) {
@@ -91,14 +118,18 @@ func CreateLinodeClient(config ClientConfig, opts ...Option) (clients.LinodeClie
 		},
 	}
 
-	newClient := linodego.NewClient(httpClient)
+	newClient, err := linodego.NewClient(httpClient)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create linode client: %w", err)
+	}
 	newClient.SetToken(config.Token)
 	if config.RootCertificatePath != "" {
-		newClient.SetRootCertificate(config.RootCertificatePath)
+		if err := newClient.SetRootCertificate(config.RootCertificatePath); err != nil {
+			return nil, fmt.Errorf("failed to set root certificate path: %w", err)
+		}
 	}
 	if config.BaseUrl != "" {
-		_, err := newClient.UseURL(config.BaseUrl)
-		if err != nil {
+		if _, err := newClient.UseURL(config.BaseUrl); err != nil {
 			return nil, fmt.Errorf("failed to set base URL: %w", err)
 		}
 	}
@@ -114,46 +145,72 @@ func CreateLinodeClient(config ClientConfig, opts ...Option) (clients.LinodeClie
 	), nil
 }
 
-func CreateS3Clients(ctx context.Context, crClient clients.K8sClient, cluster infrav1alpha2.LinodeCluster) (clients.S3Client, clients.S3PresignClient, error) {
-	var (
-		configOpts = []func(*awsconfig.LoadOptions) error{
-			awsconfig.WithRegion("auto"),
-			awsconfig.WithRequestChecksumCalculation(aws.RequestChecksumCalculationWhenRequired),
-			awsconfig.WithResponseChecksumValidation(aws.ResponseChecksumValidationWhenRequired),
-		}
+var (
+	// ErrBlankLinodeToken indicates that the client token is empty or whitespace-only.
+	ErrBlankLinodeToken = errors.New("failed to configure linode client: token cannot be blank")
+	// ErrSetLinodeAPIURL indicates that the client could not apply the API URL override.
+	ErrSetLinodeAPIURL = errors.New("failed to configure linode client: failed to set apiurl")
+)
 
-		clientOpts = []func(*s3.Options){}
-	)
-
-	// If we have a cluster object store bucket, get its configuration.
-	if cluster.Spec.ObjectStore != nil {
-		objSecret, err := getCredentials(ctx, crClient, cluster.Spec.ObjectStore.CredentialsRef, cluster.GetNamespace())
-		if err == nil {
-			var (
-				access   = string(objSecret.Data["access"])
-				secret   = string(objSecret.Data["secret"])
-				endpoint = string(objSecret.Data["endpoint"])
-			)
-
-			configOpts = append(configOpts, awsconfig.WithCredentialsProvider(credentials.NewStaticCredentialsProvider(access, secret, "")))
-			clientOpts = append(clientOpts, func(opts *s3.Options) {
-				opts.BaseEndpoint = aws.String(endpoint)
-				opts.UsePathStyle = strings.EqualFold(os.Getenv("LINODE_OBJECT_STORAGE_USE_PATH_STYLE"), "true")
-			})
+// ConfigureLinodeClient applies Secret credentials to a reconcile-local or admission-local client.
+func ConfigureLinodeClient(linodeClient clients.LinodeClient, data secretcredentials.CredentialData) error {
+	if strings.TrimSpace(data.Token) == "" {
+		return ErrBlankLinodeToken
+	}
+	linodeClient.SetToken(data.Token)
+	if data.URL != "" {
+		if _, err := linodeClient.UseURL(data.URL); err != nil {
+			return fmt.Errorf("%w: %w", ErrSetLinodeAPIURL, err)
 		}
 	}
+	return nil
+}
 
-	config, err := awsconfig.LoadDefaultConfig(ctx, configOpts...)
+// ErrConfigureLinodeDNSClient indicates that the DNS client could not be configured.
+var ErrConfigureLinodeDNSClient = errors.New("failed to configure linode DNS Client")
+
+// ConfigureLinodeDNSClient applies DNS credentials to a reconcile-local client.
+func ConfigureLinodeDNSClient(linodeClient clients.LinodeClient, data secretcredentials.CredentialData) error {
+	dnsURL := data.DNSURL
+	if dnsURL == "" {
+		dnsURL = data.URL
+	}
+	dnsToken := data.DNSToken
+	if dnsToken == "" {
+		dnsToken = data.Token
+	}
+	if err := ConfigureLinodeClient(linodeClient, secretcredentials.CredentialData{Token: dnsToken, URL: dnsURL}); err != nil {
+		return fmt.Errorf("%w: %w", ErrConfigureLinodeDNSClient, err)
+	}
+	return nil
+}
+
+// S3ClientBuilder constructs S3 clients from an Object Store credentials secret.
+// CreateS3Clients is the production implementation; tests substitute a fake.
+type S3ClientBuilder func(context.Context, *corev1.Secret) (clients.S3Client, clients.S3PresignClient, error)
+
+func CreateS3Clients(ctx context.Context, objectStoreCredentials *corev1.Secret) (clients.S3Client, clients.S3PresignClient, error) {
+	config, err := awsconfig.LoadDefaultConfig(ctx,
+		awsconfig.WithRegion("auto"),
+		awsconfig.WithRequestChecksumCalculation(aws.RequestChecksumCalculationWhenRequired),
+		awsconfig.WithResponseChecksumValidation(aws.ResponseChecksumValidationWhenRequired),
+		awsconfig.WithCredentialsProvider(credentials.NewStaticCredentialsProvider(
+			string(objectStoreCredentials.Data["access"]),
+			string(objectStoreCredentials.Data["secret"]),
+			"",
+		)),
+	)
 	if err != nil {
 		return nil, nil, fmt.Errorf("load s3 config: %w", err)
 	}
 
-	var (
-		s3Client        = s3.NewFromConfig(config, clientOpts...)
-		s3PresignClient = s3.NewPresignClient(s3Client, func(opts *s3.PresignOptions) {
-			opts.Expires = defaultObjectStorageSignedUrlExpiry
-		})
-	)
+	s3Client := s3.NewFromConfig(config, func(opts *s3.Options) {
+		opts.BaseEndpoint = aws.String(string(objectStoreCredentials.Data["endpoint"]))
+		opts.UsePathStyle = strings.EqualFold(os.Getenv("LINODE_OBJECT_STORAGE_USE_PATH_STYLE"), "true")
+	})
+	s3PresignClient := s3.NewPresignClient(s3Client, func(opts *s3.PresignOptions) {
+		opts.Expires = defaultObjectStorageSignedUrlExpiry
+	})
 
 	return s3Client, s3PresignClient, nil
 }
@@ -173,21 +230,8 @@ func setUpEdgeDNSInterface() (dnsInterface dns.DNS, err error) {
 	return dns.Client(sess), nil
 }
 
-func getCredentialDataFromRef(ctx context.Context, crClient clients.K8sClient, credentialsRef corev1.SecretReference, defaultNamespace, key string) ([]byte, error) {
-	credSecret, err := getCredentials(ctx, crClient, credentialsRef, defaultNamespace)
-	if err != nil {
-		return nil, err
-	}
-	rawData, ok := credSecret.Data[key]
-	if !ok {
-		return nil, fmt.Errorf("no %s key in credentials secret %s/%s", key, credentialsRef.Namespace, credentialsRef.Name)
-	}
-
-	return rawData, nil
-}
-
 func addCredentialsFinalizer(ctx context.Context, crClient clients.K8sClient, credentialsRef corev1.SecretReference, defaultNamespace, finalizer string) error {
-	secret, err := getCredentials(ctx, crClient, credentialsRef, defaultNamespace)
+	secret, err := secretcredentials.GetSecretFromRef(ctx, crClient, credentialsRef, defaultNamespace)
 	if err != nil {
 		return err
 	}
@@ -200,7 +244,7 @@ func addCredentialsFinalizer(ctx context.Context, crClient clients.K8sClient, cr
 }
 
 func removeCredentialsFinalizer(ctx context.Context, crClient clients.K8sClient, credentialsRef corev1.SecretReference, defaultNamespace, finalizer string) error {
-	secret, err := getCredentials(ctx, crClient, credentialsRef, defaultNamespace)
+	secret, err := secretcredentials.GetSecretFromRef(ctx, crClient, credentialsRef, defaultNamespace)
 	if err != nil {
 		return client.IgnoreNotFound(err)
 	}
@@ -210,23 +254,6 @@ func removeCredentialsFinalizer(ctx context.Context, crClient clients.K8sClient,
 		return fmt.Errorf("remove finalizer from credentials secret %s/%s: %w", secret.Namespace, secret.Name, err)
 	}
 	return nil
-}
-
-func getCredentials(ctx context.Context, crClient clients.K8sClient, credentialsRef corev1.SecretReference, defaultNamespace string) (*corev1.Secret, error) {
-	secretRef := client.ObjectKey{
-		Name:      credentialsRef.Name,
-		Namespace: credentialsRef.Namespace,
-	}
-	if secretRef.Namespace == "" {
-		secretRef.Namespace = defaultNamespace
-	}
-
-	var credSecret corev1.Secret
-	if err := crClient.Get(ctx, secretRef, &credSecret); err != nil {
-		return nil, fmt.Errorf("get credentials secret %s/%s: %w", secretRef.Namespace, secretRef.Name, err)
-	}
-
-	return &credSecret, nil
 }
 
 // toFinalizer converts an object into a valid finalizer key representation

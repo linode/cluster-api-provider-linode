@@ -6,7 +6,7 @@ import (
 	"slices"
 
 	"github.com/go-logr/logr"
-	"github.com/linode/linodego"
+	"github.com/linode/linodego/v3"
 	"k8s.io/apimachinery/pkg/types"
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
 	kutil "sigs.k8s.io/cluster-api/util"
@@ -150,6 +150,43 @@ func buildPortCombosForIP(ip string, apiServerLBPort int, additionalPorts []infr
 	return results
 }
 
+func machineToLinodeCluster(tracedClient client.Client, logger logr.Logger) handler.MapFunc {
+	logger = logger.WithName("LinodeClusterReconciler").WithName("MachineToLinodeCluster")
+
+	return func(ctx context.Context, o client.Object) []ctrl.Request {
+		ctx, cancel := context.WithTimeout(ctx, reconciler.DefaultMappingTimeout)
+		defer cancel()
+
+		machine, ok := o.(*clusterv1.Machine)
+		if !ok {
+			logger.Info("Failed to cast object to Machine")
+			return nil
+		}
+
+		linodeCluster := infrav1alpha2.LinodeCluster{}
+		if err := tracedClient.Get(
+			ctx,
+			types.NamespacedName{
+				Name:      machine.Labels[clusterv1.ClusterNameLabel],
+				Namespace: machine.Namespace,
+			},
+			&linodeCluster); err != nil {
+			logger.Info("Failed to get LinodeCluster")
+			return nil
+		}
+
+		result := make([]ctrl.Request, 0, 1)
+		result = append(result, ctrl.Request{
+			NamespacedName: client.ObjectKey{
+				Namespace: linodeCluster.Namespace,
+				Name:      linodeCluster.Name,
+			},
+		})
+
+		return result
+	}
+}
+
 func linodeMachineToLinodeCluster(tracedClient client.Client, logger logr.Logger) handler.MapFunc {
 	logger = logger.WithName("LinodeClusterReconciler").WithName("linodeMachineToLinodeCluster")
 
@@ -232,7 +269,7 @@ func handleNBCreate(ctx context.Context, logger logr.Logger, clusterScope *scope
 		return err
 	}
 
-	clusterScope.LinodeCluster.Spec.Network.ApiserverNodeBalancerConfigID = util.Pointer(configs[0].ID)
+	clusterScope.LinodeCluster.Spec.Network.ApiserverNodeBalancerConfigID = new(configs[0].ID)
 	additionalPorts := make([]infrav1alpha2.LinodeNBPortConfig, 0)
 	for _, config := range configs[1:] {
 		portConfig := infrav1alpha2.LinodeNBPortConfig{

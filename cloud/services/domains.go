@@ -14,10 +14,13 @@ import (
 
 	"github.com/akamai/AkamaiOPEN-edgegrid-golang/v12/pkg/dns"
 	"github.com/go-logr/logr"
-	"github.com/linode/linodego"
+	"github.com/linode/linodego/v3"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	kcpv1beta2 "sigs.k8s.io/cluster-api/api/controlplane/kubeadm/v1beta2"
 	"sigs.k8s.io/cluster-api/api/core/v1beta2"
 	kutil "sigs.k8s.io/cluster-api/util"
+	"sigs.k8s.io/cluster-api/util/conditions"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/linode/cluster-api-provider-linode/api/v1alpha2"
 	"github.com/linode/cluster-api-provider-linode/clients"
@@ -42,7 +45,7 @@ type DNSOptions struct {
 func EnsureDNSEntries(ctx context.Context, cscope *scope.ClusterScope, operation string) error {
 	// Get the public IP that was assigned
 	var dnss DNSEntries
-	dnsEntries, err := dnss.getDNSEntriesToEnsure(ctx, cscope)
+	dnsEntries, pending, err := dnss.getDNSEntriesToEnsure(ctx, cscope)
 	if err != nil {
 		return err
 	}
@@ -52,7 +55,7 @@ func EnsureDNSEntries(ctx context.Context, cscope *scope.ClusterScope, operation
 	}
 
 	if cscope.LinodeCluster.Spec.Network.DNSProvider == "akamai" {
-		if err := deleteStaleAkamaiEntries(ctx, cscope); err != nil {
+		if err := deleteStaleAkamaiEntries(ctx, cscope, dnsEntries); err != nil {
 			return err
 		}
 		for _, dnsEntry := range dnsEntries {
@@ -66,30 +69,11 @@ func EnsureDNSEntries(ctx context.Context, cscope *scope.ClusterScope, operation
 		}
 	}
 
-	return nil
-}
-
-func getMachineIPs(cscope *scope.ClusterScope) (ipv4IPs, ipv6IPs []string, err error) {
-	for _, eachMachine := range cscope.LinodeMachines.Items {
-		if !eachMachine.Status.Ready {
-			continue
-		}
-		for _, IPs := range eachMachine.Status.Addresses {
-			if IPs.Type != v1beta2.MachineExternalIP {
-				continue
-			}
-			addr, err := netip.ParseAddr(IPs.Address)
-			if err != nil {
-				return nil, nil, fmt.Errorf("not a valid IP %w", err)
-			}
-			if addr.Is4() {
-				ipv4IPs = append(ipv4IPs, IPs.Address)
-			} else {
-				ipv6IPs = append(ipv6IPs, IPs.Address)
-			}
-		}
+	if pending {
+		// Stale entries were reconciled above; requeue so unready machines get added later.
+		return util.ErrReconcileAgain
 	}
-	return ipv4IPs, ipv6IPs, nil
+	return nil
 }
 
 func resetAkamaiRecord(ctx context.Context, cscope *scope.ClusterScope, recordResponse *dns.GetRecordResponse, machineIPList []string, rootDomain string) error {
@@ -107,6 +91,11 @@ func resetAkamaiRecord(ctx context.Context, cscope *scope.ClusterScope, recordRe
 			RecordType: recordResponse.RecordType,
 		})
 	}
+	// freshEntries only contains IPs that are still valid for the machine list.
+	// If all entries are still valid, no update is needed.
+	if len(freshEntries) == len(recordResponse.Target) {
+		return nil
+	}
 
 	recordResponse.Target = freshEntries
 	return cscope.AkamaiDomainsClient.UpdateRecord(ctx, dns.UpdateRecordRequest{
@@ -121,14 +110,10 @@ func resetAkamaiRecord(ctx context.Context, cscope *scope.ClusterScope, recordRe
 	})
 }
 
-func deleteStaleAkamaiEntries(ctx context.Context, cscope *scope.ClusterScope) error {
-	ipv4IPs, ipv6IPs, err := getMachineIPs(cscope)
-	if err != nil {
-		return err
-	}
-
+func deleteStaleAkamaiEntries(ctx context.Context, cscope *scope.ClusterScope, dnsEntries []DNSOptions) error {
+	ipv4IPs, ipv6IPs := getDNSMachineIPs(dnsEntries)
 	rootDomain := cscope.LinodeCluster.Spec.Network.DNSRootDomain
-	fqdn := getSubDomain(cscope) + "." + rootDomain
+	fqdn := BuildFQDN(cscope.LinodeCluster)
 
 	// A record
 	aRecord, err := cscope.AkamaiDomainsClient.GetRecord(ctx, dns.GetRecordRequest{
@@ -165,12 +150,20 @@ func deleteStaleAkamaiEntries(ctx context.Context, cscope *scope.ClusterScope) e
 	return nil
 }
 
-func deleteStaleLinodeEntries(ctx context.Context, cscope *scope.ClusterScope, domainRecords []linodego.DomainRecord, domainID int) error {
-	ipv4IPs, ipv6IPs, err := getMachineIPs(cscope)
-	if err != nil {
-		return err
+func getDNSMachineIPs(dnsEntries []DNSOptions) (ipv4IPs, ipv6IPs []string) {
+	for _, entry := range dnsEntries {
+		if entry.DNSRecordType == linodego.RecordTypeA {
+			ipv4IPs = append(ipv4IPs, entry.Target)
+		}
+		if entry.DNSRecordType == linodego.RecordTypeAAAA {
+			ipv6IPs = append(ipv6IPs, entry.Target)
+		}
 	}
+	return ipv4IPs, ipv6IPs
+}
 
+func deleteStaleLinodeEntries(ctx context.Context, cscope *scope.ClusterScope, domainRecords []linodego.DomainRecord, domainID int, dnsEntries []DNSOptions) error {
+	ipv4IPs, ipv6IPs := getDNSMachineIPs(dnsEntries)
 	if len(domainRecords) > 0 {
 		for _, record := range domainRecords {
 			if record.Type == linodego.RecordTypeTXT {
@@ -194,7 +187,7 @@ func EnsureLinodeDNSEntries(ctx context.Context, cscope *scope.ClusterScope, ope
 		return err
 	}
 
-	filter, err := json.Marshal(map[string]interface{}{"name": getSubDomain(cscope)})
+	filter, err := json.Marshal(map[string]interface{}{"name": getSubDomain(cscope.LinodeCluster)})
 	if err != nil {
 		return err
 	}
@@ -207,7 +200,7 @@ func EnsureLinodeDNSEntries(ctx context.Context, cscope *scope.ClusterScope, ope
 		return err
 	}
 
-	if err := deleteStaleLinodeEntries(ctx, cscope, domainRecords, domainID); err != nil {
+	if err := deleteStaleLinodeEntries(ctx, cscope, domainRecords, domainID, dnsEntries); err != nil {
 		return err
 	}
 
@@ -231,7 +224,7 @@ func EnsureAkamaiDNSEntries(ctx context.Context, cscope *scope.ClusterScope, ope
 	linodeClusterNetworkSpec := linodeCluster.Spec.Network
 	rootDomain := linodeClusterNetworkSpec.DNSRootDomain
 	akaDNSClient := cscope.AkamaiDomainsClient
-	fqdn := getSubDomain(cscope) + "." + rootDomain
+	fqdn := BuildFQDN(cscope.LinodeCluster)
 
 	// Get the record for the root domain and fqdn
 	record, err := akaDNSClient.GetRecord(ctx, dns.GetRecordRequest{
@@ -286,8 +279,8 @@ func EnsureAkamaiDNSEntries(ctx context.Context, cscope *scope.ClusterScope, ope
 	})
 }
 
-func createAkamaiEntry(ctx context.Context, client clients.AkamClient, dnsEntry DNSOptions, fqdn, rootDomain string) error {
-	return client.CreateRecord(
+func createAkamaiEntry(ctx context.Context, akamClient clients.AkamClient, dnsEntry DNSOptions, fqdn, rootDomain string) error {
+	return akamClient.CreateRecord(
 		ctx,
 		dns.CreateRecordRequest{
 			Record: &dns.RecordBody{
@@ -346,13 +339,43 @@ func removeElement(stringList []string, elemToRemove string) []string {
 	return stringList
 }
 
-func isCapiMachineReady(capiMachine *v1beta2.Machine) bool {
-	for _, condition := range capiMachine.Status.Conditions {
-		if condition.Type == v1beta2.ReadyCondition {
-			return condition.Status == metav1.ConditionTrue
+func isCapiMachineReady(ctx context.Context, capiMachine *v1beta2.Machine, k8sClient client.Client) (bool, error) {
+	ref := metav1.GetControllerOf(capiMachine)
+	if ref == nil || ref.Kind != "KubeadmControlPlane" {
+		// not owned by a KCP, fall back to just checking the Machine Ready condition
+		for _, condition := range capiMachine.Status.Conditions {
+			if condition.Type == v1beta2.ReadyCondition {
+				return condition.Status == metav1.ConditionTrue, nil
+			}
+		}
+		return false, nil
+	}
+	kcp := &kcpv1beta2.KubeadmControlPlane{}
+	if err := k8sClient.Get(ctx, client.ObjectKey{Namespace: capiMachine.Namespace, Name: ref.Name}, kcp); err != nil {
+		return false, err
+	}
+	// Require a positive signal: CAPI's HasUnhealthyControlPlaneComponents treats Unknown/unset
+	// conditions as transient, which would publish DNS before the apiserver is serving.
+	if capiMachine.Status.NodeRef.Name == "" {
+		return false, nil
+	}
+	required := []string{
+		kcpv1beta2.KubeadmControlPlaneMachineAPIServerPodHealthyCondition,
+		kcpv1beta2.KubeadmControlPlaneMachineControllerManagerPodHealthyCondition,
+		kcpv1beta2.KubeadmControlPlaneMachineSchedulerPodHealthyCondition,
+	}
+	if !kcp.Spec.KubeadmConfigSpec.ClusterConfiguration.Etcd.External.IsDefined() {
+		required = append(required,
+			kcpv1beta2.KubeadmControlPlaneMachineEtcdPodHealthyCondition,
+			kcpv1beta2.KubeadmControlPlaneMachineEtcdMemberHealthyCondition,
+		)
+	}
+	for _, condType := range required {
+		if !conditions.IsTrue(capiMachine, condType) {
+			return false, nil
 		}
 	}
-	return false
+	return true, nil
 }
 
 func processLinodeMachine(ctx context.Context, cscope *scope.ClusterScope, machine v1alpha2.LinodeMachine, dnsTTLSec int, subdomain string, firstMachine bool) ([]DNSOptions, error) {
@@ -367,10 +390,14 @@ func processLinodeMachine(ctx context.Context, cscope *scope.ClusterScope, machi
 		return nil, nil
 	}
 
-	if !firstMachine && !isCapiMachineReady(capiMachine) {
+	logger := logr.FromContextOrDiscard(ctx)
+	isReady, err := isCapiMachineReady(ctx, capiMachine, cscope.Client)
+	if err != nil {
+		return nil, fmt.Errorf("failed to determine if linode machine %s is ready: %w", machine.Name, err)
+	}
+	if !firstMachine && !isReady {
 		// always process the first linodeMachine, and add its IP to the DNS entries.
 		// For other linodeMachine, only process them if the CAPI machine is ready
-		logger := logr.FromContextOrDiscard(ctx)
 		logger.Info("skipping DNS entry creation for LinodeMachine as the CAPI machine is not ready", "LinodeMachine", machine.Name)
 		// If not ready, return an error so we can requeue and try again later.
 		return nil, util.ErrReconcileAgain
@@ -395,7 +422,8 @@ func processLinodeMachine(ctx context.Context, cscope *scope.ClusterScope, machi
 }
 
 // getDNSEntriesToEnsure return DNS entries to create/delete
-func (d *DNSEntries) getDNSEntriesToEnsure(ctx context.Context, cscope *scope.ClusterScope) ([]DNSOptions, error) {
+// pending is true when at least one non-first machine was skipped because it is not ready yet.
+func (d *DNSEntries) getDNSEntriesToEnsure(ctx context.Context, cscope *scope.ClusterScope) (_ []DNSOptions, pending bool, _ error) {
 	d.mux.Lock()
 	defer d.mux.Unlock()
 	dnsTTLSec := rutil.DefaultDNSTTLSec
@@ -403,7 +431,7 @@ func (d *DNSEntries) getDNSEntriesToEnsure(ctx context.Context, cscope *scope.Cl
 		dnsTTLSec = cscope.LinodeCluster.Spec.Network.DNSTTLSec
 	}
 
-	subDomain := getSubDomain(cscope)
+	subDomain := getSubDomain(cscope.LinodeCluster)
 
 	// sort the slice of linodemachines by CreationTimestamp in ascending order (oldest first).
 	sort.SliceStable(cscope.LinodeMachines.Items, func(i, j int) bool {
@@ -415,6 +443,10 @@ func (d *DNSEntries) getDNSEntriesToEnsure(ctx context.Context, cscope *scope.Cl
 	for _, eachMachine := range cscope.LinodeMachines.Items {
 		options, err := processLinodeMachine(ctx, cscope, eachMachine, dnsTTLSec, subDomain, firstMachine)
 		firstMachine = false
+		if errors.Is(err, util.ErrReconcileAgain) {
+			pending = true
+			continue
+		}
 		if err != nil {
 			encounteredErrors = append(encounteredErrors, fmt.Errorf("failed to process LinodeMachine %s: %w", eachMachine.Name, err))
 		}
@@ -422,7 +454,7 @@ func (d *DNSEntries) getDNSEntriesToEnsure(ctx context.Context, cscope *scope.Cl
 	}
 	d.options = append(d.options, DNSOptions{subDomain, cscope.LinodeCluster.Name, linodego.RecordTypeTXT, dnsTTLSec})
 
-	return d.options, errors.Join(encounteredErrors...)
+	return d.options, pending, errors.Join(encounteredErrors...)
 }
 
 // GetDomainID gets the domains linode id
@@ -530,7 +562,7 @@ func IsAkamaiDomainRecordOwner(ctx context.Context, cscope *scope.ClusterScope) 
 	linodeClusterNetworkSpec := linodeCluster.Spec.Network
 	rootDomain := linodeClusterNetworkSpec.DNSRootDomain
 	akaDNSClient := cscope.AkamaiDomainsClient
-	fqdn := getSubDomain(cscope) + "." + rootDomain
+	fqdn := BuildFQDN(cscope.LinodeCluster)
 
 	recordBody, err := akaDNSClient.GetRecord(ctx, dns.GetRecordRequest{
 		Zone:       rootDomain,
@@ -544,15 +576,18 @@ func IsAkamaiDomainRecordOwner(ctx context.Context, cscope *scope.ClusterScope) 
 	return true, nil
 }
 
-func getSubDomain(cscope *scope.ClusterScope) (subDomain string) {
-	if cscope.LinodeCluster.Spec.Network.DNSSubDomainOverride != "" {
-		subDomain = cscope.LinodeCluster.Spec.Network.DNSSubDomainOverride
-	} else {
-		uniqueID := ""
-		if cscope.LinodeCluster.Spec.Network.DNSUniqueIdentifier != "" {
-			uniqueID = "-" + cscope.LinodeCluster.Spec.Network.DNSUniqueIdentifier
-		}
-		subDomain = cscope.LinodeCluster.Name + uniqueID
+// BuildFQDN builds a FQDN from the required DNSRootDomain and optional network subfields.
+// It assumes DNSRootDomain is not empty.
+func BuildFQDN(lc *v1alpha2.LinodeCluster) string {
+	return getSubDomain(lc) + "." + lc.Spec.Network.DNSRootDomain
+}
+
+func getSubDomain(lc *v1alpha2.LinodeCluster) string {
+	subdomain := lc.Name
+	if lc.Spec.Network.DNSSubDomainOverride != "" {
+		subdomain = lc.Spec.Network.DNSSubDomainOverride
+	} else if lc.Spec.Network.DNSUniqueIdentifier != "" {
+		subdomain += "-" + lc.Spec.Network.DNSUniqueIdentifier
 	}
-	return subDomain
+	return subdomain
 }

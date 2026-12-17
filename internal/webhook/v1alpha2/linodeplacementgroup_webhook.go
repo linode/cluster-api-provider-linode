@@ -23,7 +23,7 @@ import (
 	"regexp"
 	"slices"
 
-	"github.com/linode/linodego"
+	"github.com/linode/linodego/v3"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/validation/field"
@@ -38,6 +38,13 @@ import (
 
 // log is for logging in this package.
 var linodeplacementgrouplog = logf.Log.WithName("linodeplacementgroup-resource")
+
+const (
+	// minLinodePlacementGroupLabelLength is the minimum length for a Linode placement group label
+	minLinodePlacementGroupLabelLength = 1
+	// maxLinodePlacementGroupLabelLength is the maximum length for a Linode placement group label
+	maxLinodePlacementGroupLabelLength = 64
+)
 
 // SetupLinodePlacementGroupWebhookWithManager registers the webhook for LinodePlacementGroup in the manager.
 func SetupLinodePlacementGroupWebhookWithManager(mgr ctrl.Manager) error {
@@ -59,13 +66,20 @@ type LinodePlacementGroupCustomValidator struct {
 func (v *LinodePlacementGroupCustomValidator) ValidateCreate(ctx context.Context, pg *infrav1alpha2.LinodePlacementGroup) (admission.Warnings, error) {
 	linodeplacementgrouplog.Info("Validation for LinodePlacementGroup upon creation", "name", pg.GetName())
 
-	skipAPIValidation, linodeClient := setupClientWithCredentials(ctx, v.Client, pg.Spec.CredentialsRef,
-		pg.Name, pg.GetNamespace(), linodeplacementgrouplog)
+	// Reject invalid names before building a client or making any Linode API calls.
+	if err := validateLabelLength(pg.GetName(), minLinodePlacementGroupLabelLength, maxLinodePlacementGroupLabelLength, field.NewPath("metadata").Child("name")); err != nil {
+		return nil, apierrors.NewInvalid(
+			schema.GroupKind{Group: infrav1alpha2.GroupVersion.Group, Kind: "LinodePlacementGroup"},
+			pg.Name, field.ErrorList{err})
+	}
+
+	skipAPIValidation, linodeClient, err := setupClientWithCredentials(ctx, v.Client, pg.Spec.CredentialsRef,
+		pg.Name, pg.GetNamespace(), linodeplacementgrouplog, useAPIURLFromEndpoint)
+	if err != nil {
+		return admission.Warnings{}, err
+	}
 
 	var errs field.ErrorList
-	if err := validateLabelLength(pg.GetName(), field.NewPath("metadata").Child("name")); err != nil {
-		errs = append(errs, err)
-	}
 	if err := v.validateLinodePlacementGroupSpec(ctx, linodeClient, pg.Spec, pg.Name, skipAPIValidation); err != nil {
 		errs = slices.Concat(errs, err)
 	}
@@ -74,7 +88,7 @@ func (v *LinodePlacementGroupCustomValidator) ValidateCreate(ctx context.Context
 		return nil, nil
 	}
 	return nil, apierrors.NewInvalid(
-		schema.GroupKind{Group: "infrastructure.cluster.x-k8s.io", Kind: "LinodePlacementGroup"},
+		schema.GroupKind{Group: infrav1alpha2.GroupVersion.Group, Kind: "LinodePlacementGroup"},
 		pg.Name, errs)
 }
 
@@ -99,15 +113,17 @@ func (v *LinodePlacementGroupCustomValidator) ValidateDelete(_ context.Context, 
 func (v *LinodePlacementGroupCustomValidator) validateLinodePlacementGroupSpec(ctx context.Context, linodeclient clients.LinodeClient, spec infrav1alpha2.LinodePlacementGroupSpec, label string, skipAPIValidation bool) field.ErrorList {
 	var errs field.ErrorList
 
+	// Validate local fields first before making any API calls for validation
+	if err := validatePlacementGroupLabel(label, field.NewPath("metadata").Child("name")); err != nil {
+		errs = append(errs, err)
+	}
+
 	if !skipAPIValidation {
 		if err := validateRegion(ctx, linodeclient, spec.Region, field.NewPath("spec").Child("region"), linodego.CapabilityPlacementGroup); err != nil {
 			errs = append(errs, err)
 		}
 	}
 
-	if err := validatePlacementGroupLabel(label, field.NewPath("metadata").Child("name")); err != nil {
-		errs = append(errs, err)
-	}
 	// PlacementGroupPolicy is immutable, no need to verify again.
 	if len(errs) == 0 {
 		return nil

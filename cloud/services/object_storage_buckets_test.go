@@ -9,7 +9,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/aws/smithy-go/middleware"
-	"github.com/linode/linodego"
+	"github.com/linode/linodego/v3"
 	"github.com/stretchr/testify/assert"
 	"go.uber.org/mock/gomock"
 	v1 "k8s.io/api/core/v1"
@@ -57,7 +57,7 @@ func TestEnsureObjectStorageBucket(t *testing.T) {
 				}, nil)
 				mockClient.EXPECT().GetObjectStorageBucketAccess(gomock.Any(), gomock.Any(), gomock.Any()).Return(&linodego.ObjectStorageBucketAccess{
 					ACL:         linodego.ACLPrivate,
-					CorsEnabled: true,
+					CorsEnabled: new(true),
 				}, nil)
 			},
 		},
@@ -141,7 +141,7 @@ func TestEnsureObjectStorageBucket(t *testing.T) {
 				}, nil)
 				mockClient.EXPECT().GetObjectStorageBucketAccess(gomock.Any(), gomock.Any(), gomock.Any()).Return(&linodego.ObjectStorageBucketAccess{
 					ACL:         linodego.ACLPrivate,
-					CorsEnabled: true,
+					CorsEnabled: new(true),
 				}, nil)
 				mockClient.EXPECT().UpdateObjectStorageBucketAccess(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 			},
@@ -164,7 +164,7 @@ func TestEnsureObjectStorageBucket(t *testing.T) {
 				}, nil)
 				mockClient.EXPECT().GetObjectStorageBucketAccess(gomock.Any(), gomock.Any(), gomock.Any()).Return(&linodego.ObjectStorageBucketAccess{
 					ACL:         linodego.ACLPrivate,
-					CorsEnabled: true,
+					CorsEnabled: new(true),
 				}, nil)
 				mockClient.EXPECT().UpdateObjectStorageBucketAccess(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(fmt.Errorf("error in updating object storage bucket"))
 			},

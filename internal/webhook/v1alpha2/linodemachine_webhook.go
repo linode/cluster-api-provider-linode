@@ -21,7 +21,7 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/linode/linodego"
+	"github.com/linode/linodego/v3"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -36,6 +36,13 @@ import (
 )
 
 var linodemachinelog = logf.Log.WithName("linodemachine-resource")
+
+const (
+	// minLinodeMachineLabelLength is the minimum length for a LinodeMachine name
+	minLinodeMachineLabelLength = 3
+	// maxLinodeMachineLabelLength is the maximum length for a Linode instance label
+	maxLinodeMachineLabelLength = 64
+)
 
 type linodeMachineValidator struct {
 	Client client.Client
@@ -55,13 +62,21 @@ func (r *linodeMachineValidator) ValidateCreate(ctx context.Context, machine *in
 	spec := machine.Spec
 	linodemachinelog.Info("validate create", "name", machine.Name)
 
-	skipAPIValidation, linodeClient := setupClientWithCredentials(ctx, r.Client, spec.CredentialsRef,
-		machine.Name, machine.GetNamespace(), linodemachinelog)
+	// Reject invalid names before building a client or making any Linode API calls,
+	// so a bad naming template can't cause a retry storm against the API.
+	if err := validateLabelLength(machine.GetName(), minLinodeMachineLabelLength, maxLinodeMachineLabelLength, field.NewPath("metadata").Child("name")); err != nil {
+		return nil, apierrors.NewInvalid(
+			schema.GroupKind{Group: infrav1alpha2.GroupVersion.Group, Kind: "LinodeMachine"},
+			machine.Name, field.ErrorList{err})
+	}
+
+	skipAPIValidation, linodeClient, err := setupClientWithCredentials(ctx, r.Client, spec.CredentialsRef,
+		machine.Name, machine.GetNamespace(), linodemachinelog, useAPIURLFromEndpoint)
+	if err != nil {
+		return admission.Warnings{}, err
+	}
 
 	var errs field.ErrorList
-	if err := validateLabelLength(machine.GetName(), field.NewPath("metadata").Child("name")); err != nil {
-		errs = append(errs, err)
-	}
 	if err := r.validateLinodeMachineSpec(ctx, linodeClient, spec, skipAPIValidation); err != nil {
 		errs = slices.Concat(errs, err)
 	}
@@ -70,7 +85,7 @@ func (r *linodeMachineValidator) ValidateCreate(ctx context.Context, machine *in
 		return nil, nil
 	}
 	return nil, apierrors.NewInvalid(
-		schema.GroupKind{Group: "infrastructure.cluster.x-k8s.io", Kind: "LinodeMachine"},
+		schema.GroupKind{Group: infrav1alpha2.GroupVersion.Group, Kind: "LinodeMachine"},
 		machine.Name, errs)
 }
 
@@ -93,26 +108,7 @@ func (r *linodeMachineValidator) ValidateDelete(_ context.Context, machine *infr
 func (r *linodeMachineValidator) validateLinodeMachineSpec(ctx context.Context, linodeclient clients.LinodeClient, spec infrav1alpha2.LinodeMachineSpec, skipAPIValidation bool) field.ErrorList {
 	var errs field.ErrorList
 
-	if !skipAPIValidation { //nolint:nestif // too simple for switch
-		if spec.LinodeInterfaces != nil {
-			if err := validateRegion(ctx, linodeclient, spec.Region, field.NewPath("spec").Child("region"), linodego.CapabilityLinodeInterfaces); err != nil {
-				errs = append(errs, err)
-			}
-		} else {
-			if err := validateRegion(ctx, linodeclient, spec.Region, field.NewPath("spec").Child("region")); err != nil {
-				errs = append(errs, err)
-			}
-		}
-
-		plan, err := validateLinodeType(ctx, linodeclient, spec.Type, field.NewPath("spec").Child("type"))
-		if err != nil {
-			errs = append(errs, err)
-		}
-		if err := r.validateLinodeMachineDisks(plan, spec); err != nil {
-			errs = append(errs, err)
-		}
-	}
-
+	// Validate local fields first before making any API calls for validation
 	if spec.VPCID != nil && spec.VPCRef != nil {
 		errs = append(errs, &field.Error{
 			Field:  "spec.vpcID/spec.vpcRef",
@@ -133,6 +129,26 @@ func (r *linodeMachineValidator) validateLinodeMachineSpec(ctx context.Context, 
 			Type:   field.ErrorTypeInvalid,
 			Detail: "Cannot specify both FirewallID and FirewallRef",
 		})
+	}
+
+	if !skipAPIValidation { //nolint:nestif // too simple for switch
+		if spec.LinodeInterfaces != nil {
+			if err := validateRegion(ctx, linodeclient, spec.Region, field.NewPath("spec").Child("region"), linodego.CapabilityLinodeInterfaces); err != nil {
+				errs = append(errs, err)
+			}
+		} else {
+			if err := validateRegion(ctx, linodeclient, spec.Region, field.NewPath("spec").Child("region")); err != nil {
+				errs = append(errs, err)
+			}
+		}
+
+		plan, err := validateLinodeType(ctx, linodeclient, spec.Type, field.NewPath("spec").Child("type"))
+		if err != nil {
+			errs = append(errs, err)
+		}
+		if err := r.validateLinodeMachineDisks(plan, spec); err != nil {
+			errs = append(errs, err)
+		}
 	}
 
 	if len(errs) == 0 {

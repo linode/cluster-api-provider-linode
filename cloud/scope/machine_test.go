@@ -15,7 +15,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/utils/ptr"
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -265,19 +264,7 @@ func TestNewMachineScope(t *testing.T) {
 				assert.NotNil(t, mScope)
 			})),
 			Path(
-				Call("cluster object store used", func(ctx context.Context, mck Mock) {
-					mck.K8sClient.EXPECT().Get(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, key client.ObjectKey, obj *corev1.Secret, opts ...client.GetOption) error {
-						secret := corev1.Secret{Data: map[string][]byte{
-							"bucket":   []byte("fake"),
-							"endpoint": []byte("fake"),
-							"access":   []byte("fake"),
-							"secret":   []byte("fake"),
-						}}
-						*obj = secret
-						return nil
-					})
-				}),
-				Result("success", func(ctx context.Context, mck Mock) {
+				Result("object store clients are initialized lazily", func(ctx context.Context, mck Mock) {
 					mScope, err := NewMachineScope(ctx, ClientConfig{Token: "apiToken"}, MachineScopeParams{
 						Client:  mck.K8sClient,
 						Cluster: &clusterv1.Cluster{},
@@ -315,7 +302,7 @@ func TestMachineScopeGetBootstrapData(t *testing.T) {
 				Machine: &clusterv1.Machine{
 					Spec: clusterv1.MachineSpec{
 						Bootstrap: clusterv1.Bootstrap{
-							DataSecretName: ptr.To("test-data"),
+							DataSecretName: new("test-data"),
 						},
 					},
 				},
@@ -356,7 +343,7 @@ func TestMachineScopeGetBootstrapData(t *testing.T) {
 				Machine: &clusterv1.Machine{
 					Spec: clusterv1.MachineSpec{
 						Bootstrap: clusterv1.Bootstrap{
-							DataSecretName: ptr.To("test-data"),
+							DataSecretName: new("test-data"),
 						},
 					},
 				},
@@ -554,6 +541,30 @@ func TestMachineRemoveCredentialsRefFinalizer(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestMachineRejectsEmptySecretToken(t *testing.T) {
+	t.Parallel()
+
+	ctrl := gomock.NewController(t)
+	k8sClient := mock.NewMockK8sClient(ctrl)
+	linodeClient := mock.NewMockLinodeClient(ctrl)
+	key := client.ObjectKey{Name: "credentials", Namespace: "test"}
+	k8sClient.EXPECT().Get(gomock.Any(), key, gomock.Any()).
+		SetArg(2, corev1.Secret{Data: map[string][]byte{"apiToken": {}}}).Return(nil)
+
+	machineScope := &MachineScope{
+		Client:       k8sClient,
+		LinodeClient: linodeClient,
+		TokenHash:    GetHash("controller-token"),
+		LinodeMachine: &infrav1alpha2.LinodeMachine{
+			Spec: infrav1alpha2.LinodeMachineSpec{
+				CredentialsRef: &corev1.SecretReference{Name: key.Name, Namespace: key.Namespace},
+			},
+		},
+	}
+	require.ErrorContains(t, machineScope.SetCredentialRefTokenForLinodeClients(t.Context()), "failed to configure linode client: token cannot be blank")
+	assert.Equal(t, GetHash("controller-token"), machineScope.TokenHash)
 }
 
 func TestMachineSetCredentialRefTokenForLinodeClients(t *testing.T) {

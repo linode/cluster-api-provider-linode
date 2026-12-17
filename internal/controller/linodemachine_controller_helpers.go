@@ -32,12 +32,11 @@ import (
 
 	"github.com/go-logr/logr"
 	"github.com/google/uuid"
-	"github.com/linode/linodego"
+	"github.com/linode/linodego/v3"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/utils/ptr"
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
 	kutil "sigs.k8s.io/cluster-api/util"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -57,6 +56,7 @@ const (
 	maxBootstrapDataBytesCloudInit = 16384
 	vlanIPFormat                   = "%s/11"
 	defaultNodeIPv6CIDRRange       = "/64" // Default IPv6 range for VPC interfaces
+	rdmaInterfaceFirewallDisabled  = -1
 )
 
 var (
@@ -66,6 +66,16 @@ var (
 	errNoPublicIPv4Addrs      = errors.New("no public ipv4 addresses set")
 	errNoPublicIPv6Addrs      = errors.New("no public IPv6 address set")
 	errNoPublicIPv6SLAACAddrs = errors.New("no public SLAAC address set")
+	errBuildLabelFilter       = errors.New("failed to build label filter")
+	errInstanceNotFound       = errors.New("instance not found")
+
+	// We have to account for the default swap in Linodes when calculating the root disk size.
+	// While we don't actually use swap in any of our flavors (we set swapoff), we can't
+	// explicitly set to swap to 0 for any created Linodes because it adds a 90 second hang on
+	// cloud-init while it waits for swap regardless of the storage configuration.
+	// This value only gets used if LinodeMachine.Spec.DataDisks.SDB isn't set
+	// (swap is by default on /dev/sdb for created Linodes)
+	defaultSwapDiskSize = int(resource.NewScaledQuantity(512, resource.Mega).ScaledValue(resource.Mega)) //nolint:mnd // already explained
 )
 
 func retryIfTransient(err error, logger logr.Logger) (ctrl.Result, error) {
@@ -75,11 +85,71 @@ func retryIfTransient(err error, logger logr.Logger) (ctrl.Result, error) {
 		}
 		return ctrl.Result{RequeueAfter: reconciler.WithJitter(reconciler.DefaultMachineControllerRetryDelay)}, nil
 	}
-	logger.Error(err, "unknown Linode API error")
-	return ctrl.Result{RequeueAfter: reconciler.WithJitter(reconciler.DefaultMachineControllerRetryDelay)}, nil
+	logger.Error(err, "Linode API error is not retryable, not requeuing...")
+	return ctrl.Result{}, nil
 }
 
-func fillCreateConfig(createConfig *linodego.InstanceCreateOptions, machineScope *scope.MachineScope) {
+func hasClassifiedCreateFailure(condition *metav1.Condition) bool {
+	// Failed PreflightCreated conditions use CreateError unless the error was classified.
+	return condition != nil && condition.Status == metav1.ConditionFalse && condition.Reason != util.CreateError
+}
+
+func setMachineReadyCondition(machine *infrav1alpha2.LinodeMachine, failureReason string, err error) {
+	preflight := machine.GetCondition(ConditionPreflightCreated)
+	if failureReason == util.CreateError && machine.Spec.ProviderID == nil && preflight != nil && hasClassifiedCreateFailure(preflight) {
+		machine.SetCondition(metav1.Condition{
+			Type:    clusterv1.ReadyCondition,
+			Status:  metav1.ConditionFalse,
+			Reason:  preflight.Reason,
+			Message: preflight.Message,
+		})
+	} else if err != nil && linodego.ErrHasStatus(err, http.StatusBadRequest) {
+		machine.SetCondition(metav1.Condition{
+			Type:    clusterv1.ReadyCondition,
+			Status:  metav1.ConditionFalse,
+			Reason:  failureReason,
+			Message: err.Error(),
+		})
+	}
+}
+
+// setInstanceCreateErrorCondition reports whether this attempt wrote a classified failure.
+func setInstanceCreateErrorCondition(machine *infrav1alpha2.LinodeMachine, err error) bool {
+	var reason string
+	switch linodego.ClassifyInstanceCreateError(err) {
+	case linodego.InstanceCreateErrorInsufficientCapacity:
+		reason = InsufficientCapacity
+	case linodego.InstanceCreateErrorAccountLimitReached:
+		reason = AccountLimitReached
+	}
+	if reason != "" {
+		machine.SetCondition(metav1.Condition{
+			Type:    ConditionPreflightCreated,
+			Status:  metav1.ConditionFalse,
+			Reason:  reason,
+			Message: err.Error(),
+		})
+		return true
+	}
+
+	// Signal preservation is independent of which errors the retry helper accepts.
+	var apiErr *linodego.Error
+	unclassifiedClientError := errors.As(err, &apiErr) && apiErr != nil && apiErr.Code >= http.StatusBadRequest && apiErr.Code < http.StatusInternalServerError &&
+		apiErr.Code != http.StatusRequestTimeout && apiErr.Code != http.StatusTooManyRequests
+	if !unclassifiedClientError && hasClassifiedCreateFailure(machine.GetCondition(ConditionPreflightCreated)) {
+		return false
+	}
+
+	machine.SetCondition(metav1.Condition{
+		Type:    ConditionPreflightCreated,
+		Status:  metav1.ConditionFalse,
+		Reason:  util.CreateError,
+		Message: err.Error(),
+	})
+	return false
+}
+
+func fillCreateConfig(ctx context.Context, createConfig *linodego.InstanceCreateOptions, machineScope *scope.MachineScope) error {
 	// This will only be empty if no interfaces or linodeInterfaces were specified in the LinodeMachine spec.
 	// In that case we default to legacy interfaces.
 	switch createConfig.InterfaceGeneration {
@@ -89,7 +159,7 @@ func fillCreateConfig(createConfig *linodego.InstanceCreateOptions, machineScope
 		if machineScope.LinodeMachine.Spec.NetworkHelper != nil {
 			createConfig.NetworkHelper = machineScope.LinodeMachine.Spec.NetworkHelper
 		} else {
-			createConfig.NetworkHelper = ptr.To(true)
+			createConfig.NetworkHelper = new(true)
 		}
 	case linodego.GenerationLegacyConfig:
 		createConfig.InterfaceGeneration = linodego.GenerationLegacyConfig
@@ -115,27 +185,53 @@ func fillCreateConfig(createConfig *linodego.InstanceCreateOptions, machineScope
 	if createConfig.Image == "" {
 		createConfig.Image = reconciler.DefaultMachineControllerLinodeImage
 	}
-	if createConfig.RootPass == "" {
+
+	//  You can now omit the root pass entirely during instance creation
+	// as long as you supply at least one SSH key.
+	if createConfig.RootPass == "" && len(createConfig.AuthorizedKeys) == 0 {
 		createConfig.RootPass = uuid.NewString()
 	}
+
+	// dynamically calculate root disk size unless an explicit OS disk is being set
+	diskSize, err := calculateRootDisk(ctx, machineScope)
+	if err != nil {
+		return err
+	}
+	if diskSize != nil {
+		createConfig.BootSize = diskSize
+	}
+	return nil
 }
 
 func newCreateConfig(ctx context.Context, machineScope *scope.MachineScope, gzipCompressionEnabled bool, logger logr.Logger) (*linodego.InstanceCreateOptions, error) {
 	var err error
 
-	createConfig := linodeMachineSpecToInstanceCreateConfig(machineScope.LinodeMachine.Spec, getTags(machineScope, []string{}))
+	// Pre-resolve any linodeInterfaces[].rdmaVPC entries that use vpcRef+subnetName into
+	// concrete subnetIDs. This must happen before constructLinodeInterfaceCreateOpts, which
+	// is a pure function and cannot do k8s lookups.
+	spec := machineScope.LinodeMachine.Spec
+	if len(spec.LinodeInterfaces) > 0 {
+		spec.LinodeInterfaces, err = resolveLinodeInterfaceRDMASubnetRefs(ctx, machineScope, logger, spec.LinodeInterfaces)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	createConfig := linodeMachineSpecToInstanceCreateConfig(spec, getTags(machineScope, []string{}))
 	if createConfig == nil {
 		err = errors.New("failed to convert machine spec to create instance config")
 		logger.Error(err, "Panic! Struct of LinodeMachineSpec is different than InstanceCreateOptions")
 		return nil, err
 	}
 
-	createConfig.Booted = util.Pointer(false)
+	createConfig.Booted = new(false)
 	if err := setUserData(ctx, machineScope, createConfig, gzipCompressionEnabled, logger); err != nil {
 		return nil, err
 	}
 
-	fillCreateConfig(createConfig, machineScope)
+	if err := fillCreateConfig(ctx, createConfig, machineScope); err != nil {
+		return nil, err
+	}
 
 	// Configure VPC interface if needed
 	if err := configureVPCInterface(ctx, machineScope, createConfig, logger); err != nil {
@@ -150,7 +246,7 @@ func newCreateConfig(ctx context.Context, machineScope *scope.MachineScope, gzip
 	}
 
 	// Configure placement group if needed
-	if machineScope.LinodeMachine.Spec.PlacementGroupRef != nil {
+	if machineScope.LinodeMachine.Spec.PlacementGroupID != 0 || machineScope.LinodeMachine.Spec.PlacementGroupRef != nil {
 		if err := configurePlacementGroup(ctx, machineScope, createConfig, logger); err != nil {
 			return nil, err
 		}
@@ -168,6 +264,20 @@ func newCreateConfig(ctx context.Context, machineScope *scope.MachineScope, gzip
 
 // configureVPCInterface handles all VPC configuration scenarios and adds the appropriate interface
 func configureVPCInterface(ctx context.Context, machineScope *scope.MachineScope, createConfig *linodego.InstanceCreateOptions, logger logr.Logger) error {
+	// If a VPC interface already exists, keep the user's configuration but make sure a subnet is set,
+	// since the Linode API requires a subnet ID for VPC linode interfaces.
+	for _, iface := range createConfig.LinodeInstanceInterfaces {
+		if iface.VPC == nil {
+			continue
+		}
+		if iface.VPC.SubnetID != 0 {
+			logger.Info("VPC interface already exists, skipping addition")
+			return nil
+		}
+
+		return resolveMissingVPCInterfaceSubnet(ctx, machineScope, createConfig, logger)
+	}
+
 	// First check if a direct VPCID is specified on the machine then the cluster
 	if machineScope.LinodeMachine.Spec.VPCID != nil {
 		return addVPCInterfaceFromDirectID(ctx, machineScope, createConfig, logger, *machineScope.LinodeMachine.Spec.VPCID)
@@ -184,11 +294,32 @@ func configureVPCInterface(ctx context.Context, machineScope *scope.MachineScope
 	return nil
 }
 
+// resolveMissingVPCInterfaceSubnet fills in the subnet ID of user-defined VPC linode interfaces that omit it,
+// using the VPC configured on the machine or cluster (honoring the cluster's subnetName, else the first subnet).
+// The helpers only set the subnet ID and, when the machine's ipv6Options apply, the IPv6 configuration;
+// the user's IPv4 settings are untouched.
+func resolveMissingVPCInterfaceSubnet(ctx context.Context, machineScope *scope.MachineScope, createConfig *linodego.InstanceCreateOptions, logger logr.Logger) error {
+	var err error
+	switch {
+	case machineScope.LinodeMachine.Spec.VPCID != nil:
+		_, err = getVPCLinodeInterfaceConfigFromDirectID(ctx, machineScope, createConfig.LinodeInstanceInterfaces, logger, *machineScope.LinodeMachine.Spec.VPCID)
+	case machineScope.LinodeCluster != nil && machineScope.LinodeCluster.Spec.VPCID != nil:
+		_, err = getVPCLinodeInterfaceConfigFromDirectID(ctx, machineScope, createConfig.LinodeInstanceInterfaces, logger, *machineScope.LinodeCluster.Spec.VPCID)
+	default:
+		vpcRef := getVPCRefFromScope(machineScope)
+		if vpcRef == nil {
+			return errors.New("VPC linode interface has no subnet ID and no VPC is configured to determine it from")
+		}
+		_, err = getVPCLinodeInterfaceConfig(ctx, machineScope, createConfig.LinodeInstanceInterfaces, logger, vpcRef)
+	}
+	return err
+}
+
 // addVPCInterfaceFromDirectID handles adding a VPC interface from a direct ID
 func addVPCInterfaceFromDirectID(ctx context.Context, machineScope *scope.MachineScope, createConfig *linodego.InstanceCreateOptions, logger logr.Logger, vpcID int) error {
 	switch {
-	case createConfig.LinodeInterfaces != nil || (createConfig.LinodeInterfaces == nil && machineScope.LinodeMachine.Spec.InterfaceGeneration == linodego.GenerationLinode):
-		iface, err := getVPCLinodeInterfaceConfigFromDirectID(ctx, machineScope, createConfig.LinodeInterfaces, logger, vpcID)
+	case createConfig.LinodeInstanceInterfaces != nil || (createConfig.LinodeInstanceInterfaces == nil && machineScope.LinodeMachine.Spec.InterfaceGeneration == linodego.GenerationLinode):
+		iface, err := getVPCLinodeInterfaceConfigFromDirectID(ctx, machineScope, createConfig.LinodeInstanceInterfaces, logger, vpcID)
 		if err != nil {
 			logger.Error(err, "Failed to get VPC linode interface config from direct ID")
 			return err
@@ -196,7 +327,7 @@ func addVPCInterfaceFromDirectID(ctx context.Context, machineScope *scope.Machin
 
 		if iface != nil {
 			// add VPC interface as first interface
-			createConfig.LinodeInterfaces = slices.Insert(createConfig.LinodeInterfaces, 0, *iface)
+			createConfig.LinodeInstanceInterfaces = slices.Insert(createConfig.LinodeInstanceInterfaces, 0, *iface)
 		}
 	default:
 		iface, err := getVPCInterfaceConfigFromDirectID(ctx, machineScope, createConfig.Interfaces, logger, vpcID)
@@ -217,8 +348,8 @@ func addVPCInterfaceFromDirectID(ctx context.Context, machineScope *scope.Machin
 // addVPCInterfaceFromReference handles adding a VPC interface from a reference
 func addVPCInterfaceFromReference(ctx context.Context, machineScope *scope.MachineScope, createConfig *linodego.InstanceCreateOptions, logger logr.Logger, vpcRef *corev1.ObjectReference) error {
 	switch {
-	case createConfig.LinodeInterfaces != nil || (createConfig.LinodeInterfaces == nil && machineScope.LinodeMachine.Spec.InterfaceGeneration == linodego.GenerationLinode):
-		iface, err := getVPCLinodeInterfaceConfig(ctx, machineScope, createConfig.LinodeInterfaces, logger, vpcRef)
+	case createConfig.LinodeInstanceInterfaces != nil || (createConfig.LinodeInstanceInterfaces == nil && machineScope.LinodeMachine.Spec.InterfaceGeneration == linodego.GenerationLinode):
+		iface, err := getVPCLinodeInterfaceConfig(ctx, machineScope, createConfig.LinodeInstanceInterfaces, logger, vpcRef)
 		if err != nil {
 			logger.Error(err, "Failed to get VPC interface config")
 			return err
@@ -226,7 +357,7 @@ func addVPCInterfaceFromReference(ctx context.Context, machineScope *scope.Machi
 
 		if iface != nil {
 			// add VPC interface as first interface
-			createConfig.LinodeInterfaces = slices.Insert(createConfig.LinodeInterfaces, 0, *iface)
+			createConfig.LinodeInstanceInterfaces = slices.Insert(createConfig.LinodeInstanceInterfaces, 0, *iface)
 		}
 	default:
 		iface, err := getVPCInterfaceConfig(ctx, machineScope, createConfig.Interfaces, logger, vpcRef)
@@ -516,7 +647,7 @@ func getVlanInterfaceConfig(ctx context.Context, machineScope *scope.MachineScop
 	}, nil
 }
 
-func getVlanLinodeInterfaceConfig(ctx context.Context, machineScope *scope.MachineScope, interfaces []linodego.LinodeInterfaceCreateOptions, logger logr.Logger) (*linodego.LinodeInterfaceCreateOptions, error) {
+func getVlanLinodeInterfaceConfig(ctx context.Context, machineScope *scope.MachineScope, interfaces []linodego.LinodeInstanceInterfaceCreateOptions, logger logr.Logger) (*linodego.LinodeInstanceInterfaceCreateOptions, error) {
 	logger = logger.WithValues("vlanName", machineScope.Cluster.Name)
 
 	// Try to obtain a IP for the machine using its name
@@ -529,15 +660,17 @@ func getVlanLinodeInterfaceConfig(ctx context.Context, machineScope *scope.Machi
 
 	for i, netInterface := range interfaces {
 		if netInterface.VLAN != nil {
-			interfaces[i].VLAN.IPAMAddress = ptr.To(fmt.Sprintf(vlanIPFormat, ip))
+			interfaces[i].VLAN.IPAMAddress = new(fmt.Sprintf(vlanIPFormat, ip))
 			return nil, nil //nolint:nilnil // it is important we don't return an interface if a VLAN interface already exists
 		}
 	}
 
-	return &linodego.LinodeInterfaceCreateOptions{
-		VLAN: &linodego.VLANInterface{
-			VLANLabel:   machineScope.Cluster.Name,
-			IPAMAddress: ptr.To(fmt.Sprintf(vlanIPFormat, ip)),
+	return &linodego.LinodeInstanceInterfaceCreateOptions{
+		LinodeInterfaceCreateOptions: linodego.LinodeInterfaceCreateOptions{
+			VLAN: &linodego.VLANInterfaceCreateOptions{
+				VLANLabel:   machineScope.Cluster.Name,
+				IPAMAddress: new(fmt.Sprintf(vlanIPFormat, ip)),
+			},
 		},
 	}, nil
 }
@@ -626,8 +759,8 @@ func getVPCInterfaceConfig(ctx context.Context, machineScope *scope.MachineScope
 		Purpose:  linodego.InterfacePurposeVPC,
 		Primary:  true,
 		SubnetID: &subnetID,
-		IPv4: &linodego.VPCIPv4{
-			NAT1To1: ptr.To("any"),
+		IPv4: &linodego.VPCIPv4CreateOptions{
+			NAT1To1: new("any"),
 		},
 	}
 
@@ -639,7 +772,7 @@ func getVPCInterfaceConfig(ctx context.Context, machineScope *scope.MachineScope
 	return vpcIntfCreateOpts, nil
 }
 
-func getVPCLinodeInterfaceConfig(ctx context.Context, machineScope *scope.MachineScope, linodeInterfaces []linodego.LinodeInterfaceCreateOptions, logger logr.Logger, vpcRef *corev1.ObjectReference) (*linodego.LinodeInterfaceCreateOptions, error) {
+func getVPCLinodeInterfaceConfig(ctx context.Context, machineScope *scope.MachineScope, linodeInterfaces []linodego.LinodeInstanceInterfaceCreateOptions, logger logr.Logger, vpcRef *corev1.ObjectReference) (*linodego.LinodeInstanceInterfaceCreateOptions, error) {
 	linodeVPC, err := getVPCFromRef(ctx, machineScope, logger, vpcRef)
 	if err != nil {
 		return nil, err
@@ -684,15 +817,17 @@ func getVPCLinodeInterfaceConfig(ctx context.Context, machineScope *scope.Machin
 	}
 
 	// Create a new VPC interface
-	vpcIntfCreateOpts := &linodego.LinodeInterfaceCreateOptions{
-		VPC: &linodego.VPCInterfaceCreateOptions{
-			SubnetID: subnetID,
-			IPv4: &linodego.VPCInterfaceIPv4CreateOptions{
-				Addresses: &[]linodego.VPCInterfaceIPv4AddressCreateOptions{{
-					Primary:        ptr.To(true),
-					NAT1To1Address: ptr.To("auto"),
-					Address:        ptr.To("auto"),
-				}},
+	vpcIntfCreateOpts := &linodego.LinodeInstanceInterfaceCreateOptions{
+		LinodeInterfaceCreateOptions: linodego.LinodeInterfaceCreateOptions{
+			VPC: &linodego.VPCInterfaceCreateOptions{
+				SubnetID: subnetID,
+				IPv4: &linodego.VPCInterfaceIPv4CreateOptions{
+					Addresses: []linodego.VPCInterfaceIPv4AddressCreateOptions{{
+						Primary:        new(true),
+						NAT1To1Address: new("auto"),
+						Address:        new("auto"),
+					}},
+				},
 			},
 		},
 	}
@@ -723,7 +858,7 @@ func getVPCFromID(ctx context.Context, machineScope *scope.MachineScope, logger 
 }
 
 // getVPCLinodeInterfaceConfigFromDirectID returns the linode interface configuration for a VPC based on a direct VPC ID
-func getVPCLinodeInterfaceConfigFromDirectID(ctx context.Context, machineScope *scope.MachineScope, linodeInterfaces []linodego.LinodeInterfaceCreateOptions, logger logr.Logger, vpcID int) (*linodego.LinodeInterfaceCreateOptions, error) {
+func getVPCLinodeInterfaceConfigFromDirectID(ctx context.Context, machineScope *scope.MachineScope, linodeInterfaces []linodego.LinodeInstanceInterfaceCreateOptions, logger logr.Logger, vpcID int) (*linodego.LinodeInstanceInterfaceCreateOptions, error) {
 	vpc, err := getVPCFromID(ctx, machineScope, logger, vpcID)
 	if err != nil {
 		return nil, err
@@ -769,15 +904,17 @@ func getVPCLinodeInterfaceConfigFromDirectID(ctx context.Context, machineScope *
 	}
 
 	// Create a new VPC interface
-	vpcIntfCreateOpts := &linodego.LinodeInterfaceCreateOptions{
-		VPC: &linodego.VPCInterfaceCreateOptions{
-			SubnetID: subnetID,
-			IPv4: &linodego.VPCInterfaceIPv4CreateOptions{
-				Addresses: &[]linodego.VPCInterfaceIPv4AddressCreateOptions{{
-					Primary:        ptr.To(true),
-					NAT1To1Address: ptr.To("auto"),
-					Address:        ptr.To("auto"),
-				}},
+	vpcIntfCreateOpts := &linodego.LinodeInstanceInterfaceCreateOptions{
+		LinodeInterfaceCreateOptions: linodego.LinodeInterfaceCreateOptions{
+			VPC: &linodego.VPCInterfaceCreateOptions{
+				SubnetID: subnetID,
+				IPv4: &linodego.VPCInterfaceIPv4CreateOptions{
+					Addresses: []linodego.VPCInterfaceIPv4AddressCreateOptions{{
+						Primary:        new(true),
+						NAT1To1Address: new("auto"),
+						Address:        new("auto"),
+					}},
+				},
 			},
 		},
 	}
@@ -841,8 +978,8 @@ func getVPCInterfaceConfigFromDirectID(ctx context.Context, machineScope *scope.
 		Purpose:  linodego.InterfacePurposeVPC,
 		Primary:  true,
 		SubnetID: &subnetID,
-		IPv4: &linodego.VPCIPv4{
-			NAT1To1: ptr.To("any"),
+		IPv4: &linodego.VPCIPv4CreateOptions{
+			NAT1To1: new("any"),
 		},
 	}
 
@@ -894,7 +1031,7 @@ func getMachineIPv6Config(machineScope *scope.MachineScope, numIPv6RangesInSubne
 	if machineScope.LinodeMachine.Spec.IPv6Options.EnableRanges != nil && *machineScope.LinodeMachine.Spec.IPv6Options.EnableRanges {
 		intfOpts.Ranges = []linodego.InstanceConfigInterfaceCreateOptionsIPv6Range{
 			{
-				Range: ptr.To(defaultNodeIPv6CIDRRange),
+				Range: new(defaultNodeIPv6CIDRRange),
 			},
 		}
 	}
@@ -921,14 +1058,14 @@ func getVPCLinodeInterfaceIPv6Config(machineScope *scope.MachineScope, numIPv6Ra
 	}
 
 	if machineScope.LinodeMachine.Spec.IPv6Options.EnableSLAAC != nil && *machineScope.LinodeMachine.Spec.IPv6Options.EnableSLAAC {
-		intfOpts.SLAAC = &[]linodego.VPCInterfaceIPv6SLAACCreateOptions{
+		intfOpts.SLAAC = []linodego.VPCInterfaceIPv6SLAACCreateOptions{
 			{
 				Range: defaultNodeIPv6CIDRRange,
 			},
 		}
 	}
 	if machineScope.LinodeMachine.Spec.IPv6Options.EnableRanges != nil && *machineScope.LinodeMachine.Spec.IPv6Options.EnableRanges {
-		intfOpts.Ranges = &[]linodego.VPCInterfaceIPv6RangeCreateOptions{
+		intfOpts.Ranges = []linodego.VPCInterfaceIPv6RangeCreateOptions{
 			{
 				Range: defaultNodeIPv6CIDRRange,
 			},
@@ -940,8 +1077,8 @@ func getVPCLinodeInterfaceIPv6Config(machineScope *scope.MachineScope, numIPv6Ra
 
 // Unfortunately, this is necessary since DeepCopy can't be generated for linodego.LinodeInterfaceCreateOptions
 // so here we manually create the options for Linode interfaces.
-func constructLinodeInterfaceCreateOpts(createOpts []infrav1alpha2.LinodeInterfaceCreateOptions) []linodego.LinodeInterfaceCreateOptions {
-	linodeInterfaces := make([]linodego.LinodeInterfaceCreateOptions, len(createOpts))
+func constructLinodeInterfaceCreateOpts(createOpts []infrav1alpha2.LinodeInterfaceCreateOptions) []linodego.LinodeInstanceInterfaceCreateOptions {
+	linodeInterfaces := make([]linodego.LinodeInstanceInterfaceCreateOptions, len(createOpts))
 	for idx, iface := range createOpts {
 		ifaceCreateOpts := linodego.LinodeInterfaceCreateOptions{}
 		// Handle VLAN
@@ -956,7 +1093,7 @@ func constructLinodeInterfaceCreateOpts(createOpts []infrav1alpha2.LinodeInterfa
 			if iface.VLAN.IPAMAddress != nil {
 				ipamAddress = iface.VLAN.IPAMAddress
 			}
-			ifaceCreateOpts.VLAN = &linodego.VLANInterface{
+			ifaceCreateOpts.VLAN = &linodego.VLANInterfaceCreateOptions{
 				VLANLabel:   vlanLabel,
 				IPAMAddress: ipamAddress,
 			}
@@ -971,14 +1108,14 @@ func constructLinodeInterfaceCreateOpts(createOpts []infrav1alpha2.LinodeInterfa
 		}
 		// Handle Default Route
 		if iface.DefaultRouteLegacy != nil {
-			ifaceCreateOpts.DefaultRoute = &linodego.InterfaceDefaultRoute{
+			ifaceCreateOpts.DefaultRoute = &linodego.InterfaceDefaultRouteCreateOptions{
 				IPv4: iface.DefaultRouteLegacy.IPv4,
 				IPv6: iface.DefaultRouteLegacy.IPv6,
 			}
 		}
 		// in the case of both DefaultRoute and DefaultRouteLegacy being set, use the non-legacy field's value
 		if iface.DefaultRoute != nil {
-			ifaceCreateOpts.DefaultRoute = &linodego.InterfaceDefaultRoute{
+			ifaceCreateOpts.DefaultRoute = &linodego.InterfaceDefaultRouteCreateOptions{
 				IPv4: iface.DefaultRoute.IPv4,
 				IPv6: iface.DefaultRoute.IPv6,
 			}
@@ -989,10 +1126,26 @@ func constructLinodeInterfaceCreateOpts(createOpts []infrav1alpha2.LinodeInterfa
 			firewallID = iface.FirewallID
 		}
 		if firewallID != nil {
-			ifaceCreateOpts.FirewallID = ptr.To(firewallID)
+			ifaceCreateOpts.FirewallID = firewallID
+		}
+		// Handle RDMAVPC — mutually exclusive with VPC/Public/VLAN above.
+		// IP is always auto; firewall injection happens in configureFirewall.
+		// vpcRef+subnetName entries must be resolved to SubnetID before this point
+		// by resolveLinodeInterfaceRDMASubnetRefs; skip any that are still unresolved.
+		if iface.RDMAVPC != nil {
+			if iface.RDMAVPC.SubnetID == nil {
+				continue
+			}
+			linodeInterfaces[idx].RDMAVPC = &linodego.RDMAVPCInterfaceCreateOptions{
+				SubnetID: *iface.RDMAVPC.SubnetID,
+				IPv4: &linodego.RDMAVPCInterfaceIPv4Options{
+					Addresses: []linodego.RDMAVPCInterfaceIPv4AddressOptions{{Address: "auto"}},
+				},
+			}
+			continue
 		}
 		// createOpts is now fully populated with the interface options
-		linodeInterfaces[idx] = ifaceCreateOpts
+		linodeInterfaces[idx].LinodeInterfaceCreateOptions = ifaceCreateOpts
 	}
 
 	return linodeInterfaces
@@ -1015,7 +1168,7 @@ func constructLinodeInterfaceVPC(iface infrav1alpha2.LinodeInterfaceCreateOption
 				nat1To1addr = addr.NAT1To1Address
 			}
 			ipv4Addrs = append(ipv4Addrs, linodego.VPCInterfaceIPv4AddressCreateOptions{
-				Address:        ptr.To(addr.Address),
+				Address:        new(addr.Address),
 				Primary:        addr.Primary,
 				NAT1To1Address: nat1To1addr,
 			})
@@ -1029,9 +1182,9 @@ func constructLinodeInterfaceVPC(iface infrav1alpha2.LinodeInterfaceCreateOption
 		// If no IPv4 addresses are specified, we set a default NAT1To1 address to "any"
 		ipv4Addrs = []linodego.VPCInterfaceIPv4AddressCreateOptions{
 			{
-				Primary:        ptr.To(true),
-				NAT1To1Address: ptr.To("auto"),
-				Address:        ptr.To("auto"), // Default to auto-assigned address
+				Primary:        new(true),
+				NAT1To1Address: new("auto"),
+				Address:        new("auto"), // Default to auto-assigned address
 			},
 		}
 	}
@@ -1065,12 +1218,12 @@ func constructLinodeInterfaceVPC(iface infrav1alpha2.LinodeInterfaceCreateOption
 	return &linodego.VPCInterfaceCreateOptions{
 		SubnetID: subnetID,
 		IPv4: &linodego.VPCInterfaceIPv4CreateOptions{
-			Addresses: &ipv4Addrs,
-			Ranges:    &ipv4Ranges,
+			Addresses: ipv4Addrs,
+			Ranges:    ipv4Ranges,
 		},
 		IPv6: &linodego.VPCInterfaceIPv6CreateOptions{
-			SLAAC:    &ipv6SLAAC,
-			Ranges:   &ipv6Ranges,
+			SLAAC:    ipv6SLAAC,
+			Ranges:   ipv6Ranges,
 			IsPublic: &ipv6IsPublic,
 		},
 	}
@@ -1085,7 +1238,7 @@ func constructLinodeInterfacePublic(iface infrav1alpha2.LinodeInterfaceCreateOpt
 	if iface.Public.IPv4 != nil {
 		for _, addr := range iface.Public.IPv4.Addresses {
 			ipv4Addrs = append(ipv4Addrs, linodego.PublicInterfaceIPv4AddressCreateOptions{
-				Address: ptr.To(addr.Address),
+				Address: new(addr.Address),
 				Primary: addr.Primary,
 			})
 		}
@@ -1099,10 +1252,10 @@ func constructLinodeInterfacePublic(iface infrav1alpha2.LinodeInterfaceCreateOpt
 	}
 	return &linodego.PublicInterfaceCreateOptions{
 		IPv4: &linodego.PublicInterfaceIPv4CreateOptions{
-			Addresses: &ipv4Addrs,
+			Addresses: ipv4Addrs,
 		},
 		IPv6: &linodego.PublicInterfaceIPv6CreateOptions{
-			Ranges: &ipv6Ranges,
+			Ranges: ipv6Ranges,
 		},
 	}
 }
@@ -1127,7 +1280,7 @@ func linodeMachineSpecToInstanceCreateConfig(machineSpec infrav1alpha2.LinodeMac
 	}
 
 	if len(machineSpec.LinodeInterfaces) > 0 {
-		instCreateOpts.LinodeInterfaces = constructLinodeInterfaceCreateOpts(machineSpec.LinodeInterfaces)
+		instCreateOpts.LinodeInstanceInterfaces = constructLinodeInterfaceCreateOpts(machineSpec.LinodeInterfaces)
 		// If LinodeInterfaces are specified, the InterfaceGeneration must be GenerationLinode
 		instCreateOpts.InterfaceGeneration = linodego.GenerationLinode
 	} else if len(machineSpec.Interfaces) > 0 {
@@ -1146,7 +1299,7 @@ func linodeMachineSpecToInstanceCreateConfig(machineSpec infrav1alpha2.LinodeMac
 				if iface.IPv4.NAT1To1 != "" {
 					NAT1to1 = &iface.IPv4.NAT1To1
 				}
-				interfaces[idx].IPv4 = &linodego.VPCIPv4{
+				interfaces[idx].IPv4 = &linodego.VPCIPv4CreateOptions{
 					VPC:     iface.IPv4.VPC,
 					NAT1To1: NAT1to1,
 				}
@@ -1290,9 +1443,6 @@ func configureDisks(ctx context.Context, logger logr.Logger, machineScope *scope
 		return nil
 	}
 
-	if err := resizeRootDisk(ctx, logger, machineScope, linodeInstanceID); err != nil {
-		return err
-	}
 	if !reconciler.ConditionTrue(machineScope.LinodeMachine.GetCondition(ConditionPreflightAdditionalDisksCreated)) {
 		if err := createDisks(ctx, logger, machineScope, linodeInstanceID); err != nil {
 			return err
@@ -1381,94 +1531,23 @@ func configureDisk(ctx context.Context, logger logr.Logger, machineScope *scope.
 	return nil
 }
 
-func resizeRootDisk(ctx context.Context, logger logr.Logger, machineScope *scope.MachineScope, linodeInstanceID int) error {
-	if reconciler.ConditionTrue(machineScope.LinodeMachine.GetCondition(ConditionPreflightRootDiskResized)) {
-		return nil
-	}
-
-	instanceConfig, err := getDefaultInstanceConfig(ctx, machineScope, linodeInstanceID)
-	if err != nil {
-		logger.Error(err, "Failed to get default instance configuration")
-
-		machineScope.LinodeMachine.SetCondition(metav1.Condition{
-			Type:    ConditionPreflightRootDiskResized,
-			Status:  metav1.ConditionFalse,
-			Reason:  util.CreateError,
-			Message: err.Error(),
-		})
-		return err
-	}
-
-	if instanceConfig.Devices.SDA == nil {
-		machineScope.LinodeMachine.SetCondition(metav1.Condition{
-			Type:    ConditionPreflightRootDiskResized,
-			Status:  metav1.ConditionFalse,
-			Reason:  util.CreateError,
-			Message: "root disk not yet ready",
-		})
-
-		return errors.New("root disk not yet ready")
-	}
-
-	rootDiskID := instanceConfig.Devices.SDA.DiskID
-
-	// carve out space for the etcd disk
-	if !reconciler.ConditionTrue(machineScope.LinodeMachine.GetCondition(ConditionPreflightRootDiskResizing)) {
-		rootDisk, err := machineScope.LinodeClient.GetInstanceDisk(ctx, linodeInstanceID, rootDiskID)
-		if err != nil {
-			logger.Error(err, "Failed to get root disk for instance")
-
-			machineScope.LinodeMachine.SetCondition(metav1.Condition{
-				Type:    ConditionPreflightRootDiskResizing,
-				Status:  metav1.ConditionFalse,
-				Reason:  util.CreateError,
-				Message: err.Error(),
-			})
-
-			return err
-		}
-		// dynamically calculate root disk size unless an explicit OS disk is being set
-		diskSize := calculateRootDisk(machineScope, rootDisk)
-
-		if err := machineScope.LinodeClient.ResizeInstanceDisk(ctx, linodeInstanceID, rootDiskID, diskSize); err != nil {
-			machineScope.LinodeMachine.SetCondition(metav1.Condition{
-				Type:    ConditionPreflightRootDiskResizing,
-				Status:  metav1.ConditionFalse,
-				Reason:  util.CreateError,
-				Message: err.Error(),
-			})
-			return err
-		}
-		machineScope.LinodeMachine.SetCondition(metav1.Condition{
-			Type:   ConditionPreflightRootDiskResizing,
-			Status: metav1.ConditionTrue,
-			Reason: "RootDiskResizing",
-		})
-	}
-
-	machineScope.LinodeMachine.DeleteCondition(ConditionPreflightRootDiskResizing)
-	machineScope.LinodeMachine.SetCondition(metav1.Condition{
-		Type:   ConditionPreflightRootDiskResized,
-		Status: metav1.ConditionTrue,
-		Reason: "RootDiskResized",
-	})
-
-	return nil
-}
-
-func calculateRootDisk(machineScope *scope.MachineScope, rootDisk *linodego.InstanceDisk) int {
+func calculateRootDisk(ctx context.Context, machineScope *scope.MachineScope) (*int, error) {
 	additionalDiskSize := 0
-	// If the user has specified an OS disk, use it's size.
+	// If the user has specified an OS disk, use its size.
 	if machineScope.LinodeMachine.Spec.OSDisk != nil {
-		return int(machineScope.LinodeMachine.Spec.OSDisk.Size.ScaledValue(resource.Mega))
+		return new(int(machineScope.LinodeMachine.Spec.OSDisk.Size.ScaledValue(resource.Mega))), nil
 	}
-	// If no DataDisks are specified, use the default root disk size.
+	// If no DataDisks are specified, omit the size
 	if machineScope.LinodeMachine.Spec.DataDisks == nil {
-		return rootDisk.Size
+		return nil, nil //nolint:nilnil // we want to let the API default the size if there are no other disks to make room for
 	}
+
 	// If DataDisks are specified, calculate the size of the additional disk + root disk for resizing.
 	if machineScope.LinodeMachine.Spec.DataDisks.SDB != nil {
 		additionalDiskSize += int(machineScope.LinodeMachine.Spec.DataDisks.SDB.Size.ScaledValue(resource.Mega))
+	} else {
+		// account for the 512 MB default swap disk
+		additionalDiskSize += defaultSwapDiskSize
 	}
 	if machineScope.LinodeMachine.Spec.DataDisks.SDC != nil {
 		additionalDiskSize += int(machineScope.LinodeMachine.Spec.DataDisks.SDC.Size.ScaledValue(resource.Mega))
@@ -1488,8 +1567,13 @@ func calculateRootDisk(machineScope *scope.MachineScope, rootDisk *linodego.Inst
 	if machineScope.LinodeMachine.Spec.DataDisks.SDH != nil {
 		additionalDiskSize += int(machineScope.LinodeMachine.Spec.DataDisks.SDH.Size.ScaledValue(resource.Mega))
 	}
-	diskSize := rootDisk.Size - additionalDiskSize
-	return diskSize
+	planType, err := machineScope.LinodeClient.GetType(ctx, machineScope.LinodeMachine.Spec.Type)
+	if err != nil {
+		return nil, err
+	}
+	diskSize := planType.Disk - additionalDiskSize
+
+	return new(diskSize), nil
 }
 
 func updateInstanceConfigProfile(ctx context.Context, logger logr.Logger, machineScope *scope.MachineScope, linodeInstanceID int) error {
@@ -1562,6 +1646,25 @@ func createInstance(ctx context.Context, logger logr.Logger, machineScope *scope
 	return inst, ctr.RetryAfter(), err
 }
 
+// findInstanceByLabel returns the Linode instance with the given label, or errInstanceNotFound if none exists
+func findInstanceByLabel(ctx context.Context, machineScope *scope.MachineScope, label string) (*linodego.Instance, error) {
+	listFilter := util.Filter{Label: label}
+	filter, filterErr := listFilter.String()
+	if filterErr != nil {
+		return nil, fmt.Errorf("%w: %w", errBuildLabelFilter, filterErr)
+	}
+
+	instances, err := machineScope.LinodeClient.ListInstances(ctx, linodego.NewListOptions(1, filter))
+	if err != nil {
+		return nil, err
+	}
+	if len(instances) == 0 {
+		return nil, errInstanceNotFound
+	}
+
+	return &instances[0], nil
+}
+
 // getVPCRefFromScope returns the appropriate VPC reference based on priority:
 // 1. Machine-level VPC reference
 // 2. Cluster-level VPC reference
@@ -1572,11 +1675,20 @@ func getVPCRefFromScope(machineScope *scope.MachineScope) *corev1.ObjectReferenc
 	return machineScope.LinodeCluster.Spec.VPCRef
 }
 
+func hasRDMAVPCRef(spec infrav1alpha2.LinodeMachineSpec) bool {
+	for _, iface := range spec.LinodeInterfaces {
+		if iface.RDMAVPC != nil && iface.RDMAVPC.VPCRef != nil {
+			return true
+		}
+	}
+	return false
+}
+
 // configureVlanInterface adds a VLAN interface to the configuration
 func configureVlanInterface(ctx context.Context, machineScope *scope.MachineScope, createConfig *linodego.InstanceCreateOptions, logger logr.Logger) error {
 	switch {
-	case createConfig.LinodeInterfaces != nil || (createConfig.LinodeInterfaces == nil && machineScope.LinodeMachine.Spec.InterfaceGeneration == linodego.GenerationLinode):
-		iface, err := getVlanLinodeInterfaceConfig(ctx, machineScope, createConfig.LinodeInterfaces, logger)
+	case createConfig.LinodeInstanceInterfaces != nil || (createConfig.LinodeInstanceInterfaces == nil && machineScope.LinodeMachine.Spec.InterfaceGeneration == linodego.GenerationLinode):
+		iface, err := getVlanLinodeInterfaceConfig(ctx, machineScope, createConfig.LinodeInstanceInterfaces, logger)
 		if err != nil {
 			logger.Error(err, "Failed to get VLAN interface config")
 			return err
@@ -1584,7 +1696,7 @@ func configureVlanInterface(ctx context.Context, machineScope *scope.MachineScop
 
 		if iface != nil {
 			// add VLAN interface as first interface
-			createConfig.LinodeInterfaces = slices.Insert(createConfig.LinodeInterfaces, 0, *iface)
+			createConfig.LinodeInstanceInterfaces = slices.Insert(createConfig.LinodeInstanceInterfaces, 0, *iface)
 		}
 	default:
 		iface, err := getVlanInterfaceConfig(ctx, machineScope, createConfig.Interfaces, logger)
@@ -1602,8 +1714,77 @@ func configureVlanInterface(ctx context.Context, machineScope *scope.MachineScop
 	return nil
 }
 
+// resolveLinodeInterfaceRDMASubnetRefs pre-resolves any linodeInterfaces[].rdmaVPC entries that
+// use vpcRef+subnetName into a concrete subnetID by looking up the referenced LinodeVPC resource.
+// Returns a shallow copy of the slice with resolved entries; the original spec is not mutated.
+// Entries that already have SubnetID set, or that have no RDMAVPC, are returned unchanged.
+// VPC lookups are cached so multiple entries referencing the same VPC make only one API call.
+func resolveLinodeInterfaceRDMASubnetRefs(ctx context.Context, machineScope *scope.MachineScope, logger logr.Logger, interfaces []infrav1alpha2.LinodeInterfaceCreateOptions) ([]infrav1alpha2.LinodeInterfaceCreateOptions, error) {
+	needsResolution := false
+	for _, iface := range interfaces {
+		if iface.RDMAVPC != nil && iface.RDMAVPC.VPCRef != nil {
+			needsResolution = true
+			break
+		}
+	}
+	if !needsResolution {
+		return interfaces, nil
+	}
+
+	resolved := make([]infrav1alpha2.LinodeInterfaceCreateOptions, len(interfaces))
+	copy(resolved, interfaces)
+
+	type cachedVPC struct {
+		vpc *infrav1alpha2.LinodeVPC
+		err error
+	}
+	vpcCache := map[string]*cachedVPC{}
+
+	for idx, iface := range resolved {
+		if iface.RDMAVPC == nil || iface.RDMAVPC.VPCRef == nil {
+			continue
+		}
+
+		cacheKey := iface.RDMAVPC.VPCRef.Namespace + "/" + iface.RDMAVPC.VPCRef.Name
+		entry, ok := vpcCache[cacheKey]
+		if !ok {
+			linodeVPC, err := getVPCFromRef(ctx, machineScope, logger, iface.RDMAVPC.VPCRef)
+			entry = &cachedVPC{vpc: linodeVPC, err: err}
+			vpcCache[cacheKey] = entry
+		}
+		if entry.err != nil {
+			return nil, fmt.Errorf("linodeInterfaces[%d].rdmaVPC: failed to get VPC from ref: %w", idx, entry.err)
+		}
+
+		subnetsByLabel := make(map[string]int, len(entry.vpc.Spec.Subnets))
+		for _, subnet := range entry.vpc.Spec.Subnets {
+			subnetsByLabel[subnet.Label] = subnet.SubnetID
+		}
+
+		subnetID, ok := subnetsByLabel[iface.RDMAVPC.SubnetName]
+		if !ok {
+			return nil, fmt.Errorf("linodeInterfaces[%d].rdmaVPC: subnet %q not found in VPC %q", idx, iface.RDMAVPC.SubnetName, iface.RDMAVPC.VPCRef.Name)
+		}
+
+		rdmaSpec := *iface.RDMAVPC
+		rdmaSpec.SubnetID = &subnetID
+		rdmaSpec.VPCRef = nil
+		rdmaSpec.SubnetName = ""
+		resolved[idx].RDMAVPC = &rdmaSpec
+	}
+
+	return resolved, nil
+}
+
 // configurePlacementGroup adds placement group configuration
 func configurePlacementGroup(ctx context.Context, machineScope *scope.MachineScope, createConfig *linodego.InstanceCreateOptions, logger logr.Logger) error {
+	if machineScope.LinodeMachine.Spec.PlacementGroupID != 0 {
+		createConfig.PlacementGroup = &linodego.InstanceCreatePlacementGroupOptions{
+			ID: machineScope.LinodeMachine.Spec.PlacementGroupID,
+		}
+		return nil
+	}
+
 	pgID, err := getPlacementGroupID(ctx, machineScope, logger)
 	if err != nil {
 		logger.Error(err, "Failed to get Placement Group config")
@@ -1619,26 +1800,30 @@ func configurePlacementGroup(ctx context.Context, machineScope *scope.MachineSco
 
 // configureFirewall adds firewall configuration
 func configureFirewall(ctx context.Context, machineScope *scope.MachineScope, createConfig *linodego.InstanceCreateOptions, logger logr.Logger) error {
-	// First check if a direct FirewallID is specified
+	// Resolve the firewall ID from either the direct spec field or a FirewallRef.
+	var fwID int
 	if machineScope.LinodeMachine.Spec.FirewallID != 0 {
-		// Direct FirewallID is provided, use it
 		logger.Info("Using direct FirewallID", "firewallID", machineScope.LinodeMachine.Spec.FirewallID)
-		createConfig.FirewallID = machineScope.LinodeMachine.Spec.FirewallID
-		return nil
-	}
-
-	// If no direct FirewallID, use FirewallRef
-	fwID, err := getFirewallID(ctx, machineScope, logger)
-	if err != nil {
-		logger.Error(err, "Failed to get Firewall config from reference")
-		return err
+		fwID = machineScope.LinodeMachine.Spec.FirewallID
+	} else {
+		var err error
+		fwID, err = getFirewallID(ctx, machineScope, logger)
+		if err != nil {
+			logger.Error(err, "Failed to get Firewall config from reference")
+			return err
+		}
 	}
 
 	createConfig.FirewallID = fwID
 
 	// If using LinodeInterfaces that needs to know about the firewall ID
-	for i := range createConfig.LinodeInterfaces {
-		createConfig.LinodeInterfaces[i].FirewallID = ptr.To(ptr.To(fwID))
+	for i := range createConfig.LinodeInstanceInterfaces {
+		if createConfig.LinodeInstanceInterfaces[i].RDMAVPC != nil {
+			// RDMA Interfaces cannot have a firewall attached
+			createConfig.LinodeInstanceInterfaces[i].FirewallID = new(rdmaInterfaceFirewallDisabled)
+		} else {
+			createConfig.LinodeInstanceInterfaces[i].FirewallID = new(fwID)
+		}
 	}
 
 	return nil

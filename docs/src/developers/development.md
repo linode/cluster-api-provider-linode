@@ -7,8 +7,7 @@
 - [Setting up](#setting-up)
   - [Base requirements](#base-requirements)
   - [Clone the source code](#clone-the-source-code)
-  - [Enable git hooks](#enable-git-hooks)
-  - [Set up devbox](#recommended-set-up-devbox)
+  - [Install Mise](#install-mise)
   - [Get familiar with basic concepts](#get-familiar-with-basic-concepts)
 - [Developing](#developing)
   - [Code Overview](#code-overview)
@@ -33,10 +32,6 @@ Ensure you have your `LINODE_TOKEN` set as outlined in the
 [getting started prerequisites](../topics/getting-started.md#Prerequisites) section.
 ```
 
-There are no requirements since development dependencies are fetched as
-needed via the make targets, but a recommendation is to
-[install Devbox](https://www.jetify.com/docs/devbox/installing-devbox)
-
 #### Optional Environment Variables
 ```bash
 export LINODE_URL= # Default unset. Set this to talk to a specific linode api endpoint
@@ -46,7 +41,7 @@ export INSTALL_K3S_PROVIDER=false # Default false. Set this to true to enable k3
 export INSTALL_RKE2_PROVIDER=false # Default false. Set this to true to enable the RKE2 capi provider installation
 export INSTALL_HELM_PROVIDER=true # Default true. Set this to true to enable CAAPH provider installation
 export INSTALL_KUBEADM_PROVIDER=true # Default true. Set this to true to enable kubeadm CAPI provider installation
-export SKIP_DOCKER_BUILD=false # Default false. Set this to true to skip local docker builds of CAPL images
+export SKIP_KO_BUILD=false # Default false. Set true to skip the local CAPL ko image build and use the latest main image from Dockerhub
 export CAPL_MONITORING=false # Default false. Set this to true to install the kube-prometheus-stack and capl serviceMonitor
 ```
 
@@ -57,26 +52,11 @@ git clone https://github.com/linode/cluster-api-provider-linode
 cd cluster-api-provider-linode
 ```
 
-### [Recommended] Set up devbox
+### Install Mise
+Local development in this repo uses [mise](https://mise.jdx.dev/) to install and run the pinned toolchain from `mise.toml`.
 
-1. Install dependent packages in your project
-   ```sh
-   devbox install
-   ```
+Install `mise` before working on the repo, then run `mise install` once from the repository root to provision the required tools. Run tasks with `mise run`.
 
-   ```admonish success title=""
-   This will take a while, go and grab a drink of water.
-   ```
-
-2. Use devbox environment
-   ```sh
-   devbox shell
-   ```
-
-From this point you can use the devbox shell like a regular shell.
-The rest of the guide assumes a devbox shell is used, but the make target
-dependencies will install any missing dependencies if needed when running
-outside a devbox shell.
 
 ### Get familiar with basic concepts
 
@@ -116,16 +96,18 @@ set the following env vars first:
 export INSTALL_RKE2_PROVIDER=true
 export INSTALL_K3S_PROVIDER=true
 ```
-Additionally, if you want to skip the docker build step for CAPL to
-instead use the latest image on `main` from Dockerhub, set the following:
+Additionally, if you want to skip the local CAPL ko image build and use the latest image on `main` from Dockerhub, set:
 ```sh
-export SKIP_DOCKER_BUILD=true
+export SKIP_KO_BUILD=true
 ```
 ~~~
 
+With `CAPL_DEBUG=false`, Tilt uses ko for the first node's Linux architecture, reuses Go's build cache and ko's image-layer cache (`KOCACHE`, default `${HOME}/.ko`), then pushes the immutable image to the cluster's local registry.
+Published images still use `.ko.yaml`'s `linux/arm64` and `linux/amd64` platforms.
+
 To build a kind cluster and start Tilt, simply run:
 ```sh
-make local-deploy
+mise run local-deploy
 ```
 
 Once your kind management cluster is up and running, you can
@@ -146,7 +128,7 @@ After your kind management cluster is up and running with Tilt, you should be re
 For local development, templates should be generated via:
 
 ```sh
-make local-release
+mise run local-release
 ```
 
 This creates `infrastructure-local-linode/v0.0.0/` with all the cluster templates:
@@ -218,7 +200,7 @@ and the [linode-ccm](../topics/addons.md#ccm) installed.
 
 ~~~admonish success title=""
 ClusterClass experimental feature is enabled by default in the KIND management cluster
-created via `make tilt-cluster`
+created via `mise run tilt-cluster`
 ~~~
 
 You can use the `clusterclass` flavor to create a workload cluster as well, assuming the
@@ -255,26 +237,34 @@ For any issues, please refer to the [troubleshooting guide](../topics/troublesho
 CAPL supports using [Delve](https://github.com/go-delve/delve/) to attach a debugger to CAPL. This will start Delve in the
 CAPL container on port `40000` and use Tilt live_reload to rebuild the CAPL Controller on your host and insert it into the container without needing to rebuild the container.
   ```bash
-  CAPL_DEBUG=true make tilt-cluster
+  CAPL_DEBUG=true mise run tilt-cluster
   ```
 
 ### Automated Testing
 
+Use `mise run check` for quick feedback while editing and `mise run verify` before opening a PR. See [Testing](./testing.md#executing-tests) for what each task does and costs.
+
 #### E2E Testing
 
-To run E2E locally run:
+To run E2E locally with the default `quick` selector, set the required Linode inputs and install the pinned tools:
 ```sh
-# Required env vars to run e2e tests
-export INSTALL_K3S_PROVIDER=true
-export INSTALL_RKE2_PROVIDER=true
+export LINODE_TOKEN=...
 export LINODE_REGION=us-sea
 export LINODE_CONTROL_PLANE_MACHINE_TYPE=g6-standard-2
 export LINODE_MACHINE_TYPE=g6-standard-2
 
-make e2etest
+mise install
 ```
 
-This command creates a KIND cluster, and executes all the defined tests. 
+The E2E task defaults to `quick`; pass a selector to choose another subset:
+```sh
+mise run e2etest
+mise run e2etest linodevpc
+```
+
+For selector-specific inputs such as DNS credentials or K3s/RKE2 provider switches, see [selector-specific E2E environment inputs](./testing.md#selector-specific-environment-inputs).
+
+The E2E task creates a KIND cluster and executes the selected tests.
 
 For more details on E2E tests, please refer to [E2E Testing](./testing.md)
 

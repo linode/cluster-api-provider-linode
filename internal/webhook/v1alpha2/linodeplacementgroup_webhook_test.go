@@ -19,10 +19,11 @@ package v1alpha2
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 
-	"github.com/linode/linodego"
+	"github.com/linode/linodego/v3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
@@ -32,6 +33,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	infrav1alpha2 "github.com/linode/cluster-api-provider-linode/api/v1alpha2"
+	"github.com/linode/cluster-api-provider-linode/internal/credentials"
 	"github.com/linode/cluster-api-provider-linode/mock"
 
 	. "github.com/linode/cluster-api-provider-linode/mock/mocktest"
@@ -51,7 +53,7 @@ func TestValidateLinodePlacementGroup(t *testing.T) {
 			},
 		}
 		region                      = linodego.Region{ID: "test"}
-		capabilities                = []string{linodego.CapabilityPlacementGroup}
+		capabilities                = []string{string(linodego.CapabilityPlacementGroup)}
 		capabilities_zero           = []string{}
 		invalidRegionError          = "spec.region: Not found: \"example\""
 		invalidRegionNoPGCapability = "spec.region: Invalid value: \"example\": no capability: Placement Group"
@@ -170,7 +172,7 @@ func TestValidateCreateLinodePlacementGroup(t *testing.T) {
 				}),
 				Result("error", func(ctx context.Context, mck Mock) {
 					_, err := validator.ValidateCreate(ctx, &pgLongName)
-					assert.ErrorContains(t, err, labelLengthDetail)
+					assert.ErrorContains(t, err, fmt.Sprintf(labelLengthDetailFormat, minLinodePlacementGroupLabelLength, maxLinodePlacementGroupLabelLength))
 				}),
 			),
 		),
@@ -194,9 +196,9 @@ func TestValidateCreateLinodePlacementGroup(t *testing.T) {
 						}).AnyTimes()
 				}),
 				Result("valid", func(ctx context.Context, mck Mock) {
-					str, err := getCredentialDataFromRef(ctx, mockK8sClient, *credentialsRefPG.Spec.CredentialsRef, credentialsRefPG.GetNamespace())
+					data, err := credentials.APICredentialFromSecretRef(ctx, mockK8sClient, *credentialsRefPG.Spec.CredentialsRef, credentialsRefPG.GetNamespace())
 					require.NoError(t, err)
-					assert.Equal(t, []byte("token"), str)
+					assert.Equal(t, "token", data.Token)
 				}),
 			),
 		),

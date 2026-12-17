@@ -26,7 +26,7 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
-	"github.com/linode/linodego"
+	"github.com/linode/linodego/v3"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -60,17 +60,22 @@ const (
 	// conditions for preflight instance creation
 	ConditionPreflightBootstrapDataSecretReady  = "PreflightBootstrapDataSecretReady"
 	ConditionPreflightLinodeFirewallReady       = "PreflightLinodeFirewallReady"
+	ConditionPreflightRDMALinodeVPCReady        = "PreflightRDMALinodeVPCReady"
 	ConditionPreflightMetadataSupportConfigured = "PreflightMetadataSupportConfigured"
 	ConditionPreflightCreated                   = "PreflightCreated"
-	ConditionPreflightRootDiskResizing          = "PreflightRootDiskResizing"
-	ConditionPreflightRootDiskResized           = "PreflightRootDiskResized"
 	ConditionPreflightAdditionalDisksCreated    = "PreflightAdditionalDisksCreated"
 	ConditionPreflightConfigured                = "PreflightConfigured"
 	ConditionPreflightBootTriggered             = "PreflightBootTriggered"
 	ConditionPreflightReady                     = "PreflightReady"
+	LinodeFirewallReadyReason                   = "LinodeFirewallReady"
 
 	// WaitingForBootstrapDataReason used when machine is waiting for bootstrap data to be ready before proceeding.
 	WaitingForBootstrapDataReason = "WaitingForBootstrapData"
+
+	// InsufficientCapacity and AccountLimitReached are the only classified instance-create
+	// failures on PreflightCreated and Ready.
+	InsufficientCapacity = "InsufficientCapacity"
+	AccountLimitReached  = "AccountLimitReached"
 )
 
 // statuses to keep requeueing on while an instance is booting
@@ -104,7 +109,7 @@ type LinodeMachineReconciler struct {
 
 // +kubebuilder:rbac:groups=cluster.x-k8s.io,resources=clusters,verbs=get;watch;list
 // +kubebuilder:rbac:groups=cluster.x-k8s.io,resources=machines,verbs=get;watch;list
-// +kubebuilder:rbac:groups="",resources=events,verbs=get;list;watch;create;update;patch
+// +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=get;list;watch;create;update;patch
 // +kubebuilder:rbac:groups="",resources=secrets;,verbs=get;list;watch
 
 // Reconcile is part of the main kubernetes reconciliation loop which aims to
@@ -182,17 +187,12 @@ func (r *LinodeMachineReconciler) reconcile(ctx context.Context, logger logr.Log
 	failureReason := util.UnknownError
 	//nolint:dupl // Code duplication is simplicity in this case.
 	defer func() {
+		setMachineReadyCondition(machineScope.LinodeMachine, failureReason, err)
 		if err != nil {
 			// Only set failure reason if the error is not retryable.
 			if linodego.ErrHasStatus(err, http.StatusBadRequest) {
-				machineScope.LinodeMachine.Status.FailureReason = util.Pointer(failureReason)
-				machineScope.LinodeMachine.Status.FailureMessage = util.Pointer(err.Error())
-				machineScope.LinodeMachine.SetCondition(metav1.Condition{
-					Type:    clusterv1.ReadyCondition,
-					Status:  metav1.ConditionFalse,
-					Reason:  failureReason,
-					Message: err.Error(),
-				})
+				machineScope.LinodeMachine.Status.FailureReason = new(failureReason)
+				machineScope.LinodeMachine.Status.FailureMessage = new(err.Error())
 			}
 
 			// Record the event regardless of whether the error is retryable or not for visibility.
@@ -310,6 +310,15 @@ func (r *LinodeMachineReconciler) reconcileCreate(
 		}
 	}
 
+	if hasRDMAVPCRef(machineScope.LinodeMachine.Spec) {
+		if !reconciler.ConditionTrue(machineScope.LinodeMachine.GetCondition(ConditionPreflightRDMALinodeVPCReady)) && machineScope.LinodeMachine.Spec.ProviderID == nil {
+			res := r.reconcilePreflightRDMAVPCRefs(ctx, logger, machineScope)
+			if !res.IsZero() {
+				return res, nil
+			}
+		}
+	}
+
 	if !reconciler.ConditionTrue(machineScope.LinodeMachine.GetCondition(ConditionPreflightCreated)) && machineScope.LinodeMachine.Spec.ProviderID == nil {
 		res, err := r.reconcilePreflightCreate(ctx, logger, machineScope)
 		if err != nil || !res.IsZero() {
@@ -344,7 +353,7 @@ func (r *LinodeMachineReconciler) reconcileCreate(
 		}
 	}
 	// Set the instance state to signal preflight process is done
-	machineScope.LinodeMachine.Status.InstanceState = util.Pointer(linodego.InstanceOffline)
+	machineScope.LinodeMachine.Status.InstanceState = new(linodego.InstanceOffline)
 	return ctrl.Result{}, nil
 }
 
@@ -466,7 +475,7 @@ func (r *LinodeMachineReconciler) reconcilePreflightLinodeFirewallCheck(ctx cont
 		machineScope.LinodeMachine.SetCondition(metav1.Condition{
 			Type:   ConditionPreflightLinodeFirewallReady,
 			Status: metav1.ConditionTrue,
-			Reason: "LinodeFirewallReady",
+			Reason: LinodeFirewallReadyReason,
 		})
 		return ctrl.Result{}, nil
 	}
@@ -488,7 +497,7 @@ func (r *LinodeMachineReconciler) reconcilePreflightLinodeFirewallCheck(ctx cont
 		machineScope.LinodeMachine.SetCondition(metav1.Condition{
 			Type:   ConditionPreflightLinodeFirewallReady,
 			Status: metav1.ConditionTrue,
-			Reason: "LinodeFirewallReady", // We have to set the reason to not fail object patching
+			Reason: LinodeFirewallReadyReason, // We have to set the reason to not fail object patching
 		})
 		return ctrl.Result{}, nil
 	}
@@ -535,7 +544,7 @@ func (r *LinodeMachineReconciler) reconcilePreflightLinodeFirewallCheck(ctx cont
 	machineScope.LinodeMachine.SetCondition(metav1.Condition{
 		Type:   ConditionPreflightLinodeFirewallReady,
 		Status: metav1.ConditionTrue,
-		Reason: "LinodeFirewallReady", // We have to set the reason to not fail object patching
+		Reason: LinodeFirewallReadyReason, // We have to set the reason to not fail object patching
 	})
 	return ctrl.Result{}, nil
 }
@@ -563,6 +572,49 @@ func (r *LinodeMachineReconciler) reconcilePreflightMetadataSupportConfigure(ctx
 	return ctrl.Result{}, nil
 }
 
+// reconcilePreflightRDMAVPCRefs checks that every linodeInterfaces[].rdmaVPC.vpcRef is resolvable
+// and its LinodeVPC is ready before instance creation is attempted. Because RDMA VPCs may be
+// provisioned concurrently with the machine (e.g. when a flavor applies both resources at once),
+// errors here are transient: the function returns a requeue rather than a terminal failure.
+func (r *LinodeMachineReconciler) reconcilePreflightRDMAVPCRefs(ctx context.Context, logger logr.Logger, machineScope *scope.MachineScope) ctrl.Result {
+	for idx, iface := range machineScope.LinodeMachine.Spec.LinodeInterfaces {
+		if iface.RDMAVPC == nil || iface.RDMAVPC.VPCRef == nil {
+			continue
+		}
+		vpcRef := iface.RDMAVPC.VPCRef
+		namespace := vpcRef.Namespace
+		if namespace == "" {
+			namespace = machineScope.LinodeMachine.Namespace
+		}
+		linodeVPC := infrav1alpha2.LinodeVPC{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: vpcRef.Name}}
+		if err := machineScope.Client.Get(ctx, client.ObjectKeyFromObject(&linodeVPC), &linodeVPC); err != nil {
+			logger.Error(err, "Failed to fetch RDMA LinodeVPC for interface", "index", idx, "vpc", vpcRef.Name)
+			machineScope.LinodeMachine.SetCondition(metav1.Condition{
+				Type:    ConditionPreflightRDMALinodeVPCReady,
+				Status:  metav1.ConditionFalse,
+				Reason:  "RDMALinodeVPCFetchError",
+				Message: err.Error(),
+			})
+			return ctrl.Result{RequeueAfter: reconciler.WithJitter(reconciler.DefaultMachineControllerRetryDelay)}
+		}
+		if !linodeVPC.Status.Ready || linodeVPC.Spec.VPCID == nil {
+			logger.Info("RDMA LinodeVPC is not yet ready", "index", idx, "vpc", vpcRef.Name)
+			machineScope.LinodeMachine.SetCondition(metav1.Condition{
+				Type:   ConditionPreflightRDMALinodeVPCReady,
+				Status: metav1.ConditionFalse,
+				Reason: "RDMALinodeVPCNotReady",
+			})
+			return ctrl.Result{RequeueAfter: reconciler.WithJitter(reconciler.DefaultMachineControllerRetryDelay)}
+		}
+	}
+	machineScope.LinodeMachine.SetCondition(metav1.Condition{
+		Type:   ConditionPreflightRDMALinodeVPCReady,
+		Status: metav1.ConditionTrue,
+		Reason: "RDMALinodeVPCReady",
+	})
+	return ctrl.Result{}
+}
+
 func (r *LinodeMachineReconciler) reconcilePreflightCreate(ctx context.Context, logger logr.Logger, machineScope *scope.MachineScope) (ctrl.Result, error) {
 	// get the bootstrap data for the Linode instance and set it for create config
 	createOpts, err := newCreateConfig(ctx, machineScope, r.GzipCompressionEnabled, logger)
@@ -578,22 +630,16 @@ func (r *LinodeMachineReconciler) reconcilePreflightCreate(ctx context.Context, 
 
 	if err != nil {
 		logger.Error(err, "Failed to create Linode machine instance")
-		if reconciler.HasStaleCondition(machineScope.LinodeMachine.GetCondition(ConditionPreflightCreated),
-			reconciler.DefaultTimeout(r.ReconcileTimeout, reconciler.DefaultMachineControllerWaitForPreflightTimeout)) {
-			machineScope.LinodeMachine.SetCondition(metav1.Condition{
-				Type:    ConditionPreflightCreated,
-				Status:  metav1.ConditionFalse,
-				Reason:  util.CreateError,
-				Message: err.Error(),
-			})
+		stale := reconciler.HasStaleCondition(machineScope.LinodeMachine.GetCondition(ConditionPreflightCreated),
+			reconciler.DefaultTimeout(r.ReconcileTimeout, reconciler.DefaultMachineControllerWaitForPreflightTimeout))
+		classified := setInstanceCreateErrorCondition(machineScope.LinodeMachine, err)
+		if stale {
 			return ctrl.Result{}, err
 		}
-		machineScope.LinodeMachine.SetCondition(metav1.Condition{
-			Type:    ConditionPreflightCreated,
-			Status:  metav1.ConditionFalse,
-			Reason:  util.CreateError,
-			Message: err.Error(),
-		})
+		if classified {
+			// Capacity and account limits can recover, so requeue explicitly
+			return ctrl.Result{RequeueAfter: reconciler.WithJitter(reconciler.DefaultMachineControllerRetryDelay)}, nil
+		}
 		return retryIfTransient(err, logger)
 	}
 
@@ -603,7 +649,7 @@ func (r *LinodeMachineReconciler) reconcilePreflightCreate(ctx context.Context, 
 		Reason: "LinodeMachinePreflightCreated", // We have to set the reason to not fail object patching
 	})
 	// Set the provider ID since the instance is successfully created
-	machineScope.LinodeMachine.Spec.ProviderID = util.Pointer(fmt.Sprintf("linode://%d", linodeInstance.ID))
+	machineScope.LinodeMachine.Spec.ProviderID = new(fmt.Sprintf("linode://%d", linodeInstance.ID))
 	return ctrl.Result{}, nil
 }
 
@@ -669,7 +715,7 @@ func (r *LinodeMachineReconciler) reconcilePreflightConfigure(ctx context.Contex
 }
 
 func (r *LinodeMachineReconciler) reconcilePreflightBoot(ctx context.Context, instanceID int, logger logr.Logger, machineScope *scope.MachineScope) (ctrl.Result, error) {
-	if err := machineScope.LinodeClient.BootInstance(ctx, instanceID, 0); err != nil && !strings.HasSuffix(err.Error(), "already booted.") {
+	if err := machineScope.LinodeClient.BootInstance(ctx, instanceID, linodego.InstanceBootOptions{}); err != nil && !strings.HasSuffix(err.Error(), "already booted.") {
 		logger.Error(err, "Failed to boot instance")
 		if reconciler.HasStaleCondition(machineScope.LinodeMachine.GetCondition(ConditionPreflightBootTriggered),
 			reconciler.DefaultTimeout(r.ReconcileTimeout, reconciler.DefaultMachineControllerWaitForPreflightTimeout)) {
@@ -766,6 +812,7 @@ func (r *LinodeMachineReconciler) reconcileUpdate(ctx context.Context, logger lo
 		})
 	} else {
 		machineScope.LinodeMachine.Status.Ready = true
+		machineScope.LinodeMachine.Status.Initialization.Provisioned = new(true)
 		machineScope.LinodeMachine.SetCondition(metav1.Condition{
 			Type:   clusterv1.ReadyCondition,
 			Status: metav1.ConditionTrue,
@@ -776,8 +823,7 @@ func (r *LinodeMachineReconciler) reconcileUpdate(ctx context.Context, logger lo
 	// update the tags if needed
 	machineTags := getTags(machineScope, linodeInstance.Tags)
 	if !slices.Equal(machineTags, linodeInstance.Tags) {
-		_, err = machineScope.LinodeClient.UpdateInstance(ctx, instanceID, linodego.InstanceUpdateOptions{Tags: &machineTags})
-		if err != nil {
+		if _, err = machineScope.LinodeClient.UpdateInstance(ctx, instanceID, linodego.InstanceUpdateOptions{Tags: machineTags}); err != nil {
 			logger.Error(err, "Failed to update tags for Linode instance")
 			return ctrl.Result{RequeueAfter: reconciler.WithJitter(reconciler.DefaultMachineControllerWaitForRunningDelay)}, nil
 		}
@@ -786,6 +832,10 @@ func (r *LinodeMachineReconciler) reconcileUpdate(ctx context.Context, logger lo
 	res, err := r.reconcileFirewallID(ctx, logger, machineScope, instanceID)
 	if err != nil || !res.IsZero() {
 		return res, err
+	}
+
+	if err := r.reconcilePlacementGroup(ctx, logger, machineScope, linodeInstance); err != nil {
+		return ctrl.Result{}, err
 	}
 
 	// Clean up bootstrap data after instance creation.
@@ -798,32 +848,84 @@ func (r *LinodeMachineReconciler) reconcileUpdate(ctx context.Context, logger lo
 	return ctrl.Result{}, nil
 }
 
-func (r *LinodeMachineReconciler) reconcileFirewallID(ctx context.Context, logger logr.Logger, machineScope *scope.MachineScope, instanceID int) (ctrl.Result, error) {
-	var (
-		firewalls []linodego.Firewall
-		err       error
-	)
+func (r *LinodeMachineReconciler) reconcilePlacementGroup(ctx context.Context, logger logr.Logger, machineScope *scope.MachineScope, linodeInstance *linodego.Instance) error {
+	desiredPlacementGroupID := machineScope.LinodeMachine.Spec.PlacementGroupID
+	if desiredPlacementGroupID == 0 && machineScope.LinodeMachine.Spec.PlacementGroupRef != nil {
+		var err error
+		desiredPlacementGroupID, err = getPlacementGroupID(ctx, machineScope, logger)
+		if err != nil {
+			return err
+		}
+	}
+
+	currentPlacementGroupID := 0
+	if linodeInstance.PlacementGroup != nil {
+		currentPlacementGroupID = linodeInstance.PlacementGroup.ID
+	}
+
+	if desiredPlacementGroupID == currentPlacementGroupID {
+		return nil
+	}
+
+	if currentPlacementGroupID != 0 {
+		if _, err := machineScope.LinodeClient.UnassignPlacementGroupLinodes(ctx, currentPlacementGroupID, linodego.PlacementGroupUnAssignOptions{Linodes: []int{linodeInstance.ID}}); err != nil {
+			logger.Error(err, "Failed to unassign placement group linode", "linodeID", linodeInstance.ID, "placementGroupID", currentPlacementGroupID)
+			return err
+		}
+	}
+
+	if desiredPlacementGroupID == 0 {
+		return nil
+	}
+
+	_, err := machineScope.LinodeClient.AssignPlacementGroupLinodes(ctx, desiredPlacementGroupID, linodego.PlacementGroupAssignOptions{Linodes: []int{linodeInstance.ID}})
+	if err == nil {
+		return nil
+	}
+
+	logger.Error(err, "Failed to assign placement group linode", "linodeID", linodeInstance.ID, "placementGroupID", desiredPlacementGroupID)
+	return err
+}
+
+// listAttachedFirewallIDsAndIfaceIDs returns the IDs of the firewalls currently attached to the Linode instance
+// (flattened across all interfaces when using Linode Interfaces), and a map of interface ID to the IDs of the
+// firewalls currently attached to that specific interface (only populated when using Linode Interfaces).
+func (r *LinodeMachineReconciler) listAttachedFirewallIDsAndIfaceIDs(ctx context.Context, logger logr.Logger, machineScope *scope.MachineScope, instanceID int) (fwIDs []int, ifaceFWIDs map[int][]int, err error) {
+	var firewalls []linodego.Firewall
+
 	// Get the instance's firewalls normally if this is not using the new linode interfaces,
 	// otherwise we have to get firewalls per linode interface
-	if machineScope.LinodeMachine.Spec.InterfaceGeneration == linodego.GenerationLinode {
-		interfaces, err := machineScope.LinodeClient.ListInterfaces(ctx, instanceID, nil)
+	switch machineScope.LinodeMachine.Spec.InterfaceGeneration {
+	case linodego.GenerationLinode:
+		linodeInterfaces, err := machineScope.LinodeClient.ListInterfaces(ctx, instanceID, nil)
 		if err != nil {
 			logger.Error(err, "Failed to list interfaces for Linode instance")
-			return ctrl.Result{RequeueAfter: reconciler.WithJitter(reconciler.DefaultMachineControllerWaitForRunningDelay)}, nil
+			return nil, nil, err
 		}
-		for _, iface := range interfaces {
+		ifaceFWIDs = make(map[int][]int, len(linodeInterfaces))
+		for _, iface := range linodeInterfaces {
+			// RDMA interfaces do not support firewall attachment; skip them entirely.
+			if iface.RDMAVPC != nil {
+				continue
+			}
 			ifaceFWs, err := machineScope.LinodeClient.ListInterfaceFirewalls(ctx, instanceID, iface.ID, nil)
 			if err != nil {
 				logger.Error(err, "Failed to list firewalls for Linode instance interface", "interfaceID", iface.ID)
-				return ctrl.Result{RequeueAfter: reconciler.WithJitter(reconciler.DefaultMachineControllerWaitForRunningDelay)}, nil
+				return nil, nil, err
 			}
+			ifaceFWIDList := make([]int, 0, len(ifaceFWs))
+			for _, fw := range ifaceFWs {
+				ifaceFWIDList = append(ifaceFWIDList, fw.ID)
+			}
+			ifaceFWIDs[iface.ID] = ifaceFWIDList
 			firewalls = append(firewalls, ifaceFWs...)
 		}
-	} else {
+	case linodego.GenerationLegacyConfig:
+		var err error
 		firewalls, err = machineScope.LinodeClient.ListInstanceFirewalls(ctx, instanceID, nil)
 		if err != nil {
 			logger.Error(err, "Failed to list firewalls for Linode instance")
-			return ctrl.Result{RequeueAfter: reconciler.WithJitter(reconciler.DefaultMachineControllerWaitForRunningDelay)}, nil
+			return nil, nil, err
 		}
 	}
 
@@ -832,31 +934,118 @@ func (r *LinodeMachineReconciler) reconcileFirewallID(ctx context.Context, logge
 		attachedFWIDs = append(attachedFWIDs, fw.ID)
 	}
 
-	desiredFWIDs := []int{}
-	if machineScope.LinodeMachine.Spec.FirewallID != 0 {
-		desiredFWIDs = []int{machineScope.LinodeMachine.Spec.FirewallID}
-	} else if machineScope.LinodeMachine.Spec.FirewallRef != nil {
+	return attachedFWIDs, ifaceFWIDs, nil
+}
+
+// findFirewallDeviceID looks up the FirewallDevice ID that associates the given Linode Interface with the given
+// firewall. It returns 0 if no such device exists.
+func (r *LinodeMachineReconciler) findFirewallDeviceID(ctx context.Context, machineScope *scope.MachineScope, firewallID, ifaceID int) (int, error) {
+	devices, err := machineScope.LinodeClient.ListFirewallDevices(ctx, firewallID, nil)
+	if err != nil {
+		return 0, err
+	}
+	for _, device := range devices {
+		if device.Entity.Type == linodego.FirewallDeviceLinodeInterface && device.Entity.ID == ifaceID {
+			return device.ID, nil
+		}
+	}
+	return 0, nil
+}
+
+func (r *LinodeMachineReconciler) reconcileFirewallID(ctx context.Context, logger logr.Logger, machineScope *scope.MachineScope, instanceID int) (ctrl.Result, error) {
+	attachedFWIDs, ifaceFWIDs, listErr := r.listAttachedFirewallIDsAndIfaceIDs(ctx, logger, machineScope, instanceID)
+	if listErr != nil {
+		logger.Error(listErr, "Failed to list attached firewall IDs", "instanceID", instanceID)
+		return ctrl.Result{RequeueAfter: reconciler.WithJitter(reconciler.DefaultMachineControllerWaitForRunningDelay)}, nil
+	}
+
+	desiredFWID := machineScope.LinodeMachine.Spec.FirewallID
+	if machineScope.LinodeMachine.Spec.FirewallRef != nil {
 		fwID, err := getFirewallID(ctx, machineScope, logger)
 		if err != nil {
 			logger.Error(err, "Failed to get firewall ID from firewall ref")
 			return ctrl.Result{RequeueAfter: reconciler.WithJitter(reconciler.DefaultMachineControllerRetryDelay)}, nil
 		}
-		desiredFWIDs = []int{fwID}
+		desiredFWID = fwID
 	}
 
-	// update the firewallID if needed.
+	// a FirewallID of 0 means no firewall is desired.
+	desiredFWIDs := []int{}
+	if desiredFWID != 0 {
+		desiredFWIDs = []int{desiredFWID}
+	}
+
 	if !slices.Equal(attachedFWIDs, desiredFWIDs) {
-		_, err := machineScope.LinodeClient.UpdateInstanceFirewalls(ctx, instanceID,
-			linodego.InstanceFirewallUpdateOptions{
-				FirewallIDs: desiredFWIDs,
-			},
-		)
-		if err != nil {
-			logger.Error(err, "Failed to update firewalls for Linode instance")
-			return ctrl.Result{}, err
+		switch machineScope.LinodeMachine.Spec.InterfaceGeneration {
+		case linodego.GenerationLegacyConfig:
+			if _, err := machineScope.LinodeClient.UpdateInstanceFirewalls(ctx, instanceID,
+				linodego.InstanceFirewallUpdateOptions{
+					FirewallIDs: desiredFWIDs,
+				},
+			); err != nil {
+				logger.Error(err, "Failed to update firewalls for Linode instance")
+				return ctrl.Result{}, err
+			}
+		case linodego.GenerationLinode:
+			if desiredFWID != 0 {
+				if err := r.reconcileLinodeInterfaceFirewalls(ctx, logger, machineScope, ifaceFWIDs, desiredFWID); err != nil {
+					return ctrl.Result{RequeueAfter: reconciler.WithJitter(reconciler.DefaultMachineControllerRetryDelay)}, nil //nolint:nilerr // error is logged and requeued, not returned
+				}
+			}
+		default:
+			logger.Error(nil, "Invalid interface generation", "instanceID", instanceID)
+			return ctrl.Result{}, nil // do not requeue on invalid configuration
 		}
 	}
+
 	return ctrl.Result{}, nil
+}
+
+// reconcileLinodeInterfaceFirewalls ensures each Linode Interface is attached to the desired firewall,
+// cleaning up its device from any previously attached firewalls.
+func (r *LinodeMachineReconciler) reconcileLinodeInterfaceFirewalls(ctx context.Context, logger logr.Logger, machineScope *scope.MachineScope, ifaceFWIDs map[int][]int, desiredFWID int) error {
+	for ifaceID, currentFWIDs := range ifaceFWIDs {
+		if slices.Contains(currentFWIDs, desiredFWID) {
+			// this interface is already attached to the desired firewall
+			continue
+		}
+
+		r.cleanupOldInterfaceFirewallDevices(ctx, logger, machineScope, ifaceID, currentFWIDs)
+
+		// on the desired firewall create the linode_interface device
+		if _, err := machineScope.LinodeClient.CreateFirewallDevice(ctx, desiredFWID,
+			linodego.FirewallDeviceCreateOptions{
+				Type: linodego.FirewallDeviceLinodeInterface,
+				ID:   ifaceID,
+			},
+		); err != nil {
+			logger.Error(err, "Failed to create firewall device for Linode instance", "fwID", desiredFWID, "ifaceID", ifaceID)
+			return err
+		}
+	}
+	return nil
+}
+
+// cleanupOldInterfaceFirewallDevices removes the given interface's firewall device from each of its
+// previously attached firewalls. Failures are logged but not treated as fatal since a stale device left
+// behind does not block progress and will be retried on the next reconcile.
+func (r *LinodeMachineReconciler) cleanupOldInterfaceFirewallDevices(ctx context.Context, logger logr.Logger, machineScope *scope.MachineScope, ifaceID int, oldFWIDs []int) {
+	for _, fwID := range oldFWIDs {
+		deviceID, err := r.findFirewallDeviceID(ctx, machineScope, fwID, ifaceID)
+		if err != nil {
+			logger.Error(err, "Failed to list firewall devices for Linode firewall", "fwID", fwID, "ifaceID", ifaceID)
+			continue
+		}
+		if deviceID == 0 {
+			// no matching device found for this interface on this firewall; nothing to clean up
+			logger.Info("No matching firewall device for Linode firewall", "fwID", fwID)
+			continue
+		}
+
+		if err := utilerrors.FilterOut(machineScope.LinodeClient.DeleteFirewallDevice(ctx, fwID, deviceID), linodego.IsNotFound); err != nil {
+			logger.Error(err, "Failed to delete firewall device for Linode instance interface", "fwID", fwID, "ifaceID", ifaceID, "deviceID", deviceID)
+		}
+	}
 }
 
 func (r *LinodeMachineReconciler) reconcileDelete(
@@ -871,6 +1060,26 @@ func (r *LinodeMachineReconciler) reconcileDelete(
 	}
 
 	if machineScope.LinodeMachine.Spec.ProviderID == nil {
+		// A timed-out POST may have created an instance on Linode without setting ProviderID.
+		// Search by label and delete any orphaned instances
+		instance, err := findInstanceByLabel(ctx, machineScope, machineScope.LinodeMachine.Name)
+		switch {
+		case errors.Is(err, errInstanceNotFound):
+			logger.Info("No orphaned instances found to clean up")
+		case errors.Is(err, errBuildLabelFilter):
+			return ctrl.Result{}, fmt.Errorf("failed to find orphaned Linode instance: %w", err)
+		case err != nil:
+			logger.Error(err, "Failed to look up Linode instance by label")
+			return retryIfTransient(err, logger)
+		default:
+			logger.Info("Found orphaned instance, deleting", "instanceID", instance.ID)
+			delErr := machineScope.LinodeClient.DeleteInstance(ctx, instance.ID)
+			if util.IgnoreLinodeAPIError(delErr, http.StatusNotFound) != nil {
+				logger.Error(delErr, "Failed to delete orphaned Linode instance")
+				return retryIfTransient(delErr, logger)
+			}
+		}
+
 		logger.Info("Machine ID is missing, nothing to do")
 
 		if err := machineScope.RemoveCredentialsRefFinalizer(ctx); err != nil {

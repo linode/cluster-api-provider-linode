@@ -28,6 +28,27 @@
       "matchStrings": [
         "# renovate: datasource=(?<datasource>[a-zA-Z0-9-._]+?) depName=(?<depName>[^\\s]+?)(?: (?:packageName)=(?<packageName>[^\\s]+?))?(?: versioning=(?<versioning>[^\\s]+?))?(?: extractVersion=(?<extractVersion>[^\\s]+?))?(?: registryUrl=(?<registryUrl>[^\\s]+?))?\\s+[A-Za-z0-9_]+?_VERSION\\s*:*\\??=\\s*[\"']?(?<currentValue>.+?)[\"']?\\s",
       ]
+    },
+    {
+      "description": "Kubernetes version of the kind management cluster used by Tilt and e2e.",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/(^|/)\\.tilt/ctlptl-config\\.yaml$/",
+      ],
+      "matchStrings": [
+        "image:\\s*(?<depName>kindest/node):(?<currentValue>v[0-9.]+)",
+      ],
+      "datasourceTemplate": "docker",
+      "versioningTemplate": "semver-coerced",
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^templates/addons/.+\\.ya?ml$/",
+      ],
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>[a-zA-Z0-9-._]+?) depName=(?<depName>[^\\s]+?)(?: extractVersion=(?<extractVersion>[^\\s]+?))?\\s+version:\\s*\\$\\{[A-Za-z0-9_]+:=(?<currentValue>[^}]+)\\}",
+      ]
     }
   ],
   "packageRules": [
@@ -39,6 +60,11 @@
     {
       "matchUpdateTypes": ["minor", "patch", "pin", "digest"],
       "automerge": true,
+    },
+    {
+      "description": "Changing the management cluster Kubernetes version is only exercised by e2e, so review it.",
+      "matchDepNames": ["kindest/node"],
+      "automerge": false,
     },
     {
       "groupName": "kubernetes",
@@ -77,7 +103,6 @@
       "matchManagers": ["github-actions"],
       "matchPackageNames": [
         "dorny/paths-filter",
-        "jetify-com/devbox-install-action",
         "codecov/codecov-action",
         "actions/upload-artifact",
       ]
@@ -146,11 +171,16 @@
       enabled: false,
     },
     {
-      "groupName": "devbox",
-      "groupSlug": "devbox",
-      "matchDatasources": [
-        "devbox",
-      ]
+      "description": "Group development toolchain bumps from mise.toml.",
+      "matchManagers": ["mise"],
+      "groupName": "mise tools",
+    },
+    {
+      "description": "Group Go version bumps with golangci-lint and Go modules",
+      "matchManagers": ["mise", "gomod"],
+      "matchDepNames": ["go", "golangci-lint", "golang.org/**"],
+      "groupName": "go version",
+      "groupSlug": "go-version",
     }
   ]
 }

@@ -11,13 +11,13 @@ package mock
 
 import (
 	context "context"
+	http "net/http"
 	reflect "reflect"
 
 	dns "github.com/akamai/AkamaiOPEN-edgegrid-golang/v12/pkg/dns"
 	v4 "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	s3 "github.com/aws/aws-sdk-go-v2/service/s3"
-	resty "github.com/go-resty/resty/v2"
-	linodego "github.com/linode/linodego"
+	linodego "github.com/linode/linodego/v3"
 	gomock "go.uber.org/mock/gomock"
 	meta "k8s.io/apimachinery/pkg/api/meta"
 	runtime "k8s.io/apimachinery/pkg/runtime"
@@ -65,17 +65,17 @@ func (mr *MockLinodeClientMockRecorder) AssignPlacementGroupLinodes(ctx, id, opt
 }
 
 // BootInstance mocks base method.
-func (m *MockLinodeClient) BootInstance(ctx context.Context, linodeID, configID int) error {
+func (m *MockLinodeClient) BootInstance(ctx context.Context, linodeID int, copts linodego.InstanceBootOptions) error {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "BootInstance", ctx, linodeID, configID)
+	ret := m.ctrl.Call(m, "BootInstance", ctx, linodeID, copts)
 	ret0, _ := ret[0].(error)
 	return ret0
 }
 
 // BootInstance indicates an expected call of BootInstance.
-func (mr *MockLinodeClientMockRecorder) BootInstance(ctx, linodeID, configID any) *gomock.Call {
+func (mr *MockLinodeClientMockRecorder) BootInstance(ctx, linodeID, copts any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "BootInstance", reflect.TypeOf((*MockLinodeClient)(nil).BootInstance), ctx, linodeID, configID)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "BootInstance", reflect.TypeOf((*MockLinodeClient)(nil).BootInstance), ctx, linodeID, copts)
 }
 
 // CreateDomainRecord mocks base method.
@@ -106,6 +106,21 @@ func (m *MockLinodeClient) CreateFirewall(ctx context.Context, opts linodego.Fir
 func (mr *MockLinodeClientMockRecorder) CreateFirewall(ctx, opts any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CreateFirewall", reflect.TypeOf((*MockLinodeClient)(nil).CreateFirewall), ctx, opts)
+}
+
+// CreateFirewallDevice mocks base method.
+func (m *MockLinodeClient) CreateFirewallDevice(ctx context.Context, firewallID int, opts linodego.FirewallDeviceCreateOptions) (*linodego.FirewallDevice, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "CreateFirewallDevice", ctx, firewallID, opts)
+	ret0, _ := ret[0].(*linodego.FirewallDevice)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// CreateFirewallDevice indicates an expected call of CreateFirewallDevice.
+func (mr *MockLinodeClientMockRecorder) CreateFirewallDevice(ctx, firewallID, opts any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CreateFirewallDevice", reflect.TypeOf((*MockLinodeClient)(nil).CreateFirewallDevice), ctx, firewallID, opts)
 }
 
 // CreateInstance mocks base method.
@@ -427,36 +442,6 @@ func (mr *MockLinodeClientMockRecorder) GetFirewall(ctx, firewallID any) *gomock
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetFirewall", reflect.TypeOf((*MockLinodeClient)(nil).GetFirewall), ctx, firewallID)
 }
 
-// GetFirewallDevice mocks base method.
-func (m *MockLinodeClient) GetFirewallDevice(ctx context.Context, firewallID, deviceID int) (*linodego.FirewallDevice, error) {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "GetFirewallDevice", ctx, firewallID, deviceID)
-	ret0, _ := ret[0].(*linodego.FirewallDevice)
-	ret1, _ := ret[1].(error)
-	return ret0, ret1
-}
-
-// GetFirewallDevice indicates an expected call of GetFirewallDevice.
-func (mr *MockLinodeClientMockRecorder) GetFirewallDevice(ctx, firewallID, deviceID any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetFirewallDevice", reflect.TypeOf((*MockLinodeClient)(nil).GetFirewallDevice), ctx, firewallID, deviceID)
-}
-
-// GetFirewallRules mocks base method.
-func (m *MockLinodeClient) GetFirewallRules(ctx context.Context, firewallID int) (*linodego.FirewallRuleSet, error) {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "GetFirewallRules", ctx, firewallID)
-	ret0, _ := ret[0].(*linodego.FirewallRuleSet)
-	ret1, _ := ret[1].(error)
-	return ret0, ret1
-}
-
-// GetFirewallRules indicates an expected call of GetFirewallRules.
-func (mr *MockLinodeClientMockRecorder) GetFirewallRules(ctx, firewallID any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetFirewallRules", reflect.TypeOf((*MockLinodeClient)(nil).GetFirewallRules), ctx, firewallID)
-}
-
 // GetImage mocks base method.
 func (m *MockLinodeClient) GetImage(ctx context.Context, imageID string) (*linodego.Image, error) {
 	m.ctrl.T.Helper()
@@ -485,21 +470,6 @@ func (m *MockLinodeClient) GetInstance(ctx context.Context, linodeID int) (*lino
 func (mr *MockLinodeClientMockRecorder) GetInstance(ctx, linodeID any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetInstance", reflect.TypeOf((*MockLinodeClient)(nil).GetInstance), ctx, linodeID)
-}
-
-// GetInstanceDisk mocks base method.
-func (m *MockLinodeClient) GetInstanceDisk(ctx context.Context, linodeID, diskID int) (*linodego.InstanceDisk, error) {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "GetInstanceDisk", ctx, linodeID, diskID)
-	ret0, _ := ret[0].(*linodego.InstanceDisk)
-	ret1, _ := ret[1].(error)
-	return ret0, ret1
-}
-
-// GetInstanceDisk indicates an expected call of GetInstanceDisk.
-func (mr *MockLinodeClientMockRecorder) GetInstanceDisk(ctx, linodeID, diskID any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetInstanceDisk", reflect.TypeOf((*MockLinodeClient)(nil).GetInstanceDisk), ctx, linodeID, diskID)
 }
 
 // GetInstanceIPAddresses mocks base method.
@@ -682,6 +652,21 @@ func (mr *MockLinodeClientMockRecorder) ListDomains(ctx, opts any) *gomock.Call 
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ListDomains", reflect.TypeOf((*MockLinodeClient)(nil).ListDomains), ctx, opts)
 }
 
+// ListFirewallDevices mocks base method.
+func (m *MockLinodeClient) ListFirewallDevices(ctx context.Context, firewallID int, options *linodego.ListOptions) ([]linodego.FirewallDevice, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ListFirewallDevices", ctx, firewallID, options)
+	ret0, _ := ret[0].([]linodego.FirewallDevice)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ListFirewallDevices indicates an expected call of ListFirewallDevices.
+func (mr *MockLinodeClientMockRecorder) ListFirewallDevices(ctx, firewallID, options any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ListFirewallDevices", reflect.TypeOf((*MockLinodeClient)(nil).ListFirewallDevices), ctx, firewallID, options)
+}
+
 // ListFirewalls mocks base method.
 func (m *MockLinodeClient) ListFirewalls(ctx context.Context, options *linodego.ListOptions) ([]linodego.Firewall, error) {
 	m.ctrl.T.Helper()
@@ -833,7 +818,7 @@ func (mr *MockLinodeClientMockRecorder) ListVPCs(ctx, opts any) *gomock.Call {
 }
 
 // OnAfterResponse mocks base method.
-func (m_2 *MockLinodeClient) OnAfterResponse(m func(*resty.Response) error) {
+func (m_2 *MockLinodeClient) OnAfterResponse(m func(*http.Response) error) {
 	m_2.ctrl.T.Helper()
 	m_2.ctrl.Call(m_2, "OnAfterResponse", m)
 }
@@ -842,20 +827,6 @@ func (m_2 *MockLinodeClient) OnAfterResponse(m func(*resty.Response) error) {
 func (mr *MockLinodeClientMockRecorder) OnAfterResponse(m any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "OnAfterResponse", reflect.TypeOf((*MockLinodeClient)(nil).OnAfterResponse), m)
-}
-
-// ResizeInstanceDisk mocks base method.
-func (m *MockLinodeClient) ResizeInstanceDisk(ctx context.Context, linodeID, diskID, size int) error {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "ResizeInstanceDisk", ctx, linodeID, diskID, size)
-	ret0, _ := ret[0].(error)
-	return ret0
-}
-
-// ResizeInstanceDisk indicates an expected call of ResizeInstanceDisk.
-func (mr *MockLinodeClientMockRecorder) ResizeInstanceDisk(ctx, linodeID, diskID, size any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ResizeInstanceDisk", reflect.TypeOf((*MockLinodeClient)(nil).ResizeInstanceDisk), ctx, linodeID, diskID, size)
 }
 
 // SetToken mocks base method.
@@ -918,10 +889,10 @@ func (mr *MockLinodeClientMockRecorder) UpdateFirewall(ctx, firewallID, opts any
 }
 
 // UpdateFirewallRules mocks base method.
-func (m *MockLinodeClient) UpdateFirewallRules(ctx context.Context, firewallID int, rules linodego.FirewallRuleSet) (*linodego.FirewallRuleSet, error) {
+func (m *MockLinodeClient) UpdateFirewallRules(ctx context.Context, firewallID int, rules linodego.FirewallRulesUpdateOptions) (*linodego.FirewallRules, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "UpdateFirewallRules", ctx, firewallID, rules)
-	ret0, _ := ret[0].(*linodego.FirewallRuleSet)
+	ret0, _ := ret[0].(*linodego.FirewallRules)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
@@ -1004,6 +975,36 @@ func (m *MockLinodeClient) UpdatePlacementGroup(ctx context.Context, id int, opt
 func (mr *MockLinodeClientMockRecorder) UpdatePlacementGroup(ctx, id, options any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UpdatePlacementGroup", reflect.TypeOf((*MockLinodeClient)(nil).UpdatePlacementGroup), ctx, id, options)
+}
+
+// UpdateVPC mocks base method.
+func (m *MockLinodeClient) UpdateVPC(ctx context.Context, vpcID int, opts linodego.VPCUpdateOptions) (*linodego.VPC, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "UpdateVPC", ctx, vpcID, opts)
+	ret0, _ := ret[0].(*linodego.VPC)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// UpdateVPC indicates an expected call of UpdateVPC.
+func (mr *MockLinodeClientMockRecorder) UpdateVPC(ctx, vpcID, opts any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UpdateVPC", reflect.TypeOf((*MockLinodeClient)(nil).UpdateVPC), ctx, vpcID, opts)
+}
+
+// UseURL mocks base method.
+func (m *MockLinodeClient) UseURL(apiURL string) (*linodego.Client, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "UseURL", apiURL)
+	ret0, _ := ret[0].(*linodego.Client)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// UseURL indicates an expected call of UseURL.
+func (mr *MockLinodeClientMockRecorder) UseURL(apiURL any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UseURL", reflect.TypeOf((*MockLinodeClient)(nil).UseURL), apiURL)
 }
 
 // MockAkamClient is a mock of AkamClient interface.
@@ -1193,17 +1194,17 @@ func (m *MockLinodeInstanceClient) EXPECT() *MockLinodeInstanceClientMockRecorde
 }
 
 // BootInstance mocks base method.
-func (m *MockLinodeInstanceClient) BootInstance(ctx context.Context, linodeID, configID int) error {
+func (m *MockLinodeInstanceClient) BootInstance(ctx context.Context, linodeID int, copts linodego.InstanceBootOptions) error {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "BootInstance", ctx, linodeID, configID)
+	ret := m.ctrl.Call(m, "BootInstance", ctx, linodeID, copts)
 	ret0, _ := ret[0].(error)
 	return ret0
 }
 
 // BootInstance indicates an expected call of BootInstance.
-func (mr *MockLinodeInstanceClientMockRecorder) BootInstance(ctx, linodeID, configID any) *gomock.Call {
+func (mr *MockLinodeInstanceClientMockRecorder) BootInstance(ctx, linodeID, copts any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "BootInstance", reflect.TypeOf((*MockLinodeInstanceClient)(nil).BootInstance), ctx, linodeID, configID)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "BootInstance", reflect.TypeOf((*MockLinodeInstanceClient)(nil).BootInstance), ctx, linodeID, copts)
 }
 
 // CreateInstance mocks base method.
@@ -1278,21 +1279,6 @@ func (m *MockLinodeInstanceClient) GetInstance(ctx context.Context, linodeID int
 func (mr *MockLinodeInstanceClientMockRecorder) GetInstance(ctx, linodeID any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetInstance", reflect.TypeOf((*MockLinodeInstanceClient)(nil).GetInstance), ctx, linodeID)
-}
-
-// GetInstanceDisk mocks base method.
-func (m *MockLinodeInstanceClient) GetInstanceDisk(ctx context.Context, linodeID, diskID int) (*linodego.InstanceDisk, error) {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "GetInstanceDisk", ctx, linodeID, diskID)
-	ret0, _ := ret[0].(*linodego.InstanceDisk)
-	ret1, _ := ret[1].(error)
-	return ret0, ret1
-}
-
-// GetInstanceDisk indicates an expected call of GetInstanceDisk.
-func (mr *MockLinodeInstanceClientMockRecorder) GetInstanceDisk(ctx, linodeID, diskID any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetInstanceDisk", reflect.TypeOf((*MockLinodeInstanceClient)(nil).GetInstanceDisk), ctx, linodeID, diskID)
 }
 
 // GetInstanceIPAddresses mocks base method.
@@ -1383,20 +1369,6 @@ func (m *MockLinodeInstanceClient) ListInstances(ctx context.Context, opts *lino
 func (mr *MockLinodeInstanceClientMockRecorder) ListInstances(ctx, opts any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ListInstances", reflect.TypeOf((*MockLinodeInstanceClient)(nil).ListInstances), ctx, opts)
-}
-
-// ResizeInstanceDisk mocks base method.
-func (m *MockLinodeInstanceClient) ResizeInstanceDisk(ctx context.Context, linodeID, diskID, size int) error {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "ResizeInstanceDisk", ctx, linodeID, diskID, size)
-	ret0, _ := ret[0].(error)
-	return ret0
-}
-
-// ResizeInstanceDisk indicates an expected call of ResizeInstanceDisk.
-func (mr *MockLinodeInstanceClientMockRecorder) ResizeInstanceDisk(ctx, linodeID, diskID, size any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ResizeInstanceDisk", reflect.TypeOf((*MockLinodeInstanceClient)(nil).ResizeInstanceDisk), ctx, linodeID, diskID, size)
 }
 
 // UpdateInstance mocks base method.
@@ -1554,6 +1526,21 @@ func (m *MockLinodeVPCClient) ListVPCs(ctx context.Context, opts *linodego.ListO
 func (mr *MockLinodeVPCClientMockRecorder) ListVPCs(ctx, opts any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ListVPCs", reflect.TypeOf((*MockLinodeVPCClient)(nil).ListVPCs), ctx, opts)
+}
+
+// UpdateVPC mocks base method.
+func (m *MockLinodeVPCClient) UpdateVPC(ctx context.Context, vpcID int, opts linodego.VPCUpdateOptions) (*linodego.VPC, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "UpdateVPC", ctx, vpcID, opts)
+	ret0, _ := ret[0].(*linodego.VPC)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// UpdateVPC indicates an expected call of UpdateVPC.
+func (mr *MockLinodeVPCClientMockRecorder) UpdateVPC(ctx, vpcID, opts any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UpdateVPC", reflect.TypeOf((*MockLinodeVPCClient)(nil).UpdateVPC), ctx, vpcID, opts)
 }
 
 // MockLinodeNodeBalancerClient is a mock of LinodeNodeBalancerClient interface.
@@ -2119,6 +2106,21 @@ func (mr *MockLinodeFirewallClientMockRecorder) CreateFirewall(ctx, opts any) *g
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CreateFirewall", reflect.TypeOf((*MockLinodeFirewallClient)(nil).CreateFirewall), ctx, opts)
 }
 
+// CreateFirewallDevice mocks base method.
+func (m *MockLinodeFirewallClient) CreateFirewallDevice(ctx context.Context, firewallID int, opts linodego.FirewallDeviceCreateOptions) (*linodego.FirewallDevice, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "CreateFirewallDevice", ctx, firewallID, opts)
+	ret0, _ := ret[0].(*linodego.FirewallDevice)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// CreateFirewallDevice indicates an expected call of CreateFirewallDevice.
+func (mr *MockLinodeFirewallClientMockRecorder) CreateFirewallDevice(ctx, firewallID, opts any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CreateFirewallDevice", reflect.TypeOf((*MockLinodeFirewallClient)(nil).CreateFirewallDevice), ctx, firewallID, opts)
+}
+
 // DeleteFirewall mocks base method.
 func (m *MockLinodeFirewallClient) DeleteFirewall(ctx context.Context, firewallID int) error {
 	m.ctrl.T.Helper()
@@ -2162,34 +2164,19 @@ func (mr *MockLinodeFirewallClientMockRecorder) GetFirewall(ctx, firewallID any)
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetFirewall", reflect.TypeOf((*MockLinodeFirewallClient)(nil).GetFirewall), ctx, firewallID)
 }
 
-// GetFirewallDevice mocks base method.
-func (m *MockLinodeFirewallClient) GetFirewallDevice(ctx context.Context, firewallID, deviceID int) (*linodego.FirewallDevice, error) {
+// ListFirewallDevices mocks base method.
+func (m *MockLinodeFirewallClient) ListFirewallDevices(ctx context.Context, firewallID int, options *linodego.ListOptions) ([]linodego.FirewallDevice, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "GetFirewallDevice", ctx, firewallID, deviceID)
-	ret0, _ := ret[0].(*linodego.FirewallDevice)
+	ret := m.ctrl.Call(m, "ListFirewallDevices", ctx, firewallID, options)
+	ret0, _ := ret[0].([]linodego.FirewallDevice)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
-// GetFirewallDevice indicates an expected call of GetFirewallDevice.
-func (mr *MockLinodeFirewallClientMockRecorder) GetFirewallDevice(ctx, firewallID, deviceID any) *gomock.Call {
+// ListFirewallDevices indicates an expected call of ListFirewallDevices.
+func (mr *MockLinodeFirewallClientMockRecorder) ListFirewallDevices(ctx, firewallID, options any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetFirewallDevice", reflect.TypeOf((*MockLinodeFirewallClient)(nil).GetFirewallDevice), ctx, firewallID, deviceID)
-}
-
-// GetFirewallRules mocks base method.
-func (m *MockLinodeFirewallClient) GetFirewallRules(ctx context.Context, firewallID int) (*linodego.FirewallRuleSet, error) {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "GetFirewallRules", ctx, firewallID)
-	ret0, _ := ret[0].(*linodego.FirewallRuleSet)
-	ret1, _ := ret[1].(error)
-	return ret0, ret1
-}
-
-// GetFirewallRules indicates an expected call of GetFirewallRules.
-func (mr *MockLinodeFirewallClientMockRecorder) GetFirewallRules(ctx, firewallID any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetFirewallRules", reflect.TypeOf((*MockLinodeFirewallClient)(nil).GetFirewallRules), ctx, firewallID)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ListFirewallDevices", reflect.TypeOf((*MockLinodeFirewallClient)(nil).ListFirewallDevices), ctx, firewallID, options)
 }
 
 // ListFirewalls mocks base method.
@@ -2223,10 +2210,10 @@ func (mr *MockLinodeFirewallClientMockRecorder) UpdateFirewall(ctx, firewallID, 
 }
 
 // UpdateFirewallRules mocks base method.
-func (m *MockLinodeFirewallClient) UpdateFirewallRules(ctx context.Context, firewallID int, rules linodego.FirewallRuleSet) (*linodego.FirewallRuleSet, error) {
+func (m *MockLinodeFirewallClient) UpdateFirewallRules(ctx context.Context, firewallID int, rules linodego.FirewallRulesUpdateOptions) (*linodego.FirewallRules, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "UpdateFirewallRules", ctx, firewallID, rules)
-	ret0, _ := ret[0].(*linodego.FirewallRuleSet)
+	ret0, _ := ret[0].(*linodego.FirewallRules)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
@@ -2797,4 +2784,43 @@ func (m *MockLinodeTokenClient) SetToken(token string) *linodego.Client {
 func (mr *MockLinodeTokenClientMockRecorder) SetToken(token any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetToken", reflect.TypeOf((*MockLinodeTokenClient)(nil).SetToken), token)
+}
+
+// MockLinodeURLClient is a mock of LinodeURLClient interface.
+type MockLinodeURLClient struct {
+	ctrl     *gomock.Controller
+	recorder *MockLinodeURLClientMockRecorder
+	isgomock struct{}
+}
+
+// MockLinodeURLClientMockRecorder is the mock recorder for MockLinodeURLClient.
+type MockLinodeURLClientMockRecorder struct {
+	mock *MockLinodeURLClient
+}
+
+// NewMockLinodeURLClient creates a new mock instance.
+func NewMockLinodeURLClient(ctrl *gomock.Controller) *MockLinodeURLClient {
+	mock := &MockLinodeURLClient{ctrl: ctrl}
+	mock.recorder = &MockLinodeURLClientMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockLinodeURLClient) EXPECT() *MockLinodeURLClientMockRecorder {
+	return m.recorder
+}
+
+// UseURL mocks base method.
+func (m *MockLinodeURLClient) UseURL(apiURL string) (*linodego.Client, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "UseURL", apiURL)
+	ret0, _ := ret[0].(*linodego.Client)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// UseURL indicates an expected call of UseURL.
+func (mr *MockLinodeURLClientMockRecorder) UseURL(apiURL any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UseURL", reflect.TypeOf((*MockLinodeURLClient)(nil).UseURL), apiURL)
 }

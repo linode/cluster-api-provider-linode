@@ -38,7 +38,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	crcontroller "sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	infrav1alpha2 "github.com/linode/cluster-api-provider-linode/api/v1alpha2"
 	"github.com/linode/cluster-api-provider-linode/cloud/scope"
@@ -71,6 +73,8 @@ type LinodeClusterReconciler struct {
 // +kubebuilder:rbac:groups=infrastructure.cluster.x-k8s.io,resources=linodeclusters/finalizers,verbs=update
 // +kubebuilder:rbac:groups="",resources=services,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=discovery.k8s.io,resources=endpointslices,verbs=get;list;watch;create;update;patch;delete
+
+// +kubebuilder:rbac:groups=controlplane.cluster.x-k8s.io,resources=kubeadmcontrolplanes,verbs=get;list;watch
 
 // Reconcile is part of the main kubernetes reconciliation loop which aims to
 // move the current state of the cluster closer to the desired state.
@@ -110,7 +114,6 @@ func (r *LinodeClusterReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 			LinodeMachineList: infrav1alpha2.LinodeMachineList{},
 		},
 	)
-
 	if err != nil {
 		logger.Info("Failed to create cluster scope", "error", err.Error())
 		return ctrl.Result{}, fmt.Errorf("failed to create cluster scope: %w", err)
@@ -137,7 +140,7 @@ func (r *LinodeClusterReconciler) reconcile(
 	res = ctrl.Result{}
 	clusterScope.LinodeCluster.Status.Ready = false
 	clusterScope.LinodeCluster.Status.FailureReason = nil
-	clusterScope.LinodeCluster.Status.FailureMessage = util.Pointer("")
+	clusterScope.LinodeCluster.Status.FailureMessage = new("")
 
 	// Always close the scope when exiting this function so we can persist any LinodeCluster changes.
 	defer func() {
@@ -199,6 +202,7 @@ func (r *LinodeClusterReconciler) reconcile(
 	}
 
 	clusterScope.LinodeCluster.Status.Ready = true
+	clusterScope.LinodeCluster.Status.Initialization.Provisioned = new(true)
 	clusterScope.LinodeCluster.SetCondition(metav1.Condition{
 		Type:   clusterv1.ReadyCondition,
 		Status: metav1.ConditionTrue,
@@ -235,42 +239,52 @@ func (r *LinodeClusterReconciler) performPreflightChecks(ctx context.Context, lo
 		}
 	}
 
-	if clusterScope.LinodeCluster.Spec.NodeBalancerFirewallRef != nil {
-		if !reconciler.ConditionTrue(clusterScope.LinodeCluster.GetCondition(ConditionPreflightLinodeNBFirewallReady)) {
-			res, err := r.reconcilePreflightLinodeFirewallCheck(ctx, logger, clusterScope)
-			if err != nil || !res.IsZero() {
-				return res, err
-			}
-		}
+	if res, err := r.reconcilePreflightFirewallCheck(ctx, logger, clusterScope); err != nil || !res.IsZero() {
+		return res, err
 	}
 
 	return ctrl.Result{}, nil
 }
 
-func (r *LinodeClusterReconciler) reconcilePreflightLinodeFirewallCheck(ctx context.Context, logger logr.Logger, clusterScope *scope.ClusterScope) (ctrl.Result, error) {
-	// If NodeBalancerFirewallID is directly specified, check if it exists
-	if clusterScope.LinodeCluster.Spec.Network.NodeBalancerFirewallID != nil {
-		firewallID := *clusterScope.LinodeCluster.Spec.Network.NodeBalancerFirewallID
-		logger.Info("Verifying direct NodeBalancerFirewallID", "firewallID", firewallID)
-		_, err := clusterScope.LinodeClient.GetFirewall(ctx, firewallID)
-		if err != nil {
-			logger.Error(err, "Failed to get NodeBalancer firewall with provided ID", "firewallID", firewallID)
-			clusterScope.LinodeCluster.SetCondition(metav1.Condition{
-				Type:    ConditionPreflightLinodeNBFirewallReady,
-				Status:  metav1.ConditionFalse,
-				Reason:  util.CreateError,
-				Message: err.Error(),
-			})
-			return ctrl.Result{RequeueAfter: reconciler.WithJitter(reconciler.DefaultClusterControllerReconcileDelay)}, nil
-		}
-		clusterScope.LinodeCluster.SetCondition(metav1.Condition{
-			Type:   ConditionPreflightLinodeNBFirewallReady,
-			Status: metav1.ConditionTrue,
-			Reason: "LinodeFirewallReady", // We have to set the reason to not fail object patching
-		})
+func (r *LinodeClusterReconciler) reconcilePreflightFirewallCheck(ctx context.Context, logger logr.Logger, clusterScope *scope.ClusterScope) (ctrl.Result, error) {
+	if reconciler.ConditionTrue(clusterScope.LinodeCluster.GetCondition(ConditionPreflightLinodeNBFirewallReady)) {
 		return ctrl.Result{}, nil
 	}
 
+	if clusterScope.LinodeCluster.Spec.Network.NodeBalancerFirewallID != nil {
+		return r.reconcilePreflightFirewallID(ctx, logger, clusterScope), nil
+	}
+
+	if clusterScope.LinodeCluster.Spec.NodeBalancerFirewallRef != nil {
+		return r.reconcilePreflightFirewallRef(ctx, logger, clusterScope)
+	}
+
+	return ctrl.Result{}, nil
+}
+
+func (r *LinodeClusterReconciler) reconcilePreflightFirewallID(ctx context.Context, logger logr.Logger, clusterScope *scope.ClusterScope) ctrl.Result {
+	firewallID := *clusterScope.LinodeCluster.Spec.Network.NodeBalancerFirewallID
+	logger.Info("Verifying direct NodeBalancerFirewallID", "firewallID", firewallID)
+	_, err := clusterScope.LinodeClient.GetFirewall(ctx, firewallID)
+	if err != nil {
+		logger.Error(err, "Failed to get NodeBalancer firewall with provided ID", "firewallID", firewallID)
+		clusterScope.LinodeCluster.SetCondition(metav1.Condition{
+			Type:    ConditionPreflightLinodeNBFirewallReady,
+			Status:  metav1.ConditionFalse,
+			Reason:  util.CreateError,
+			Message: err.Error(),
+		})
+		return ctrl.Result{RequeueAfter: reconciler.WithJitter(reconciler.DefaultClusterControllerReconcileDelay)}
+	}
+	clusterScope.LinodeCluster.SetCondition(metav1.Condition{
+		Type:   ConditionPreflightLinodeNBFirewallReady,
+		Status: metav1.ConditionTrue,
+		Reason: LinodeFirewallReadyReason, // We have to set the reason to not fail object patching
+	})
+	return ctrl.Result{}
+}
+
+func (r *LinodeClusterReconciler) reconcilePreflightFirewallRef(ctx context.Context, logger logr.Logger, clusterScope *scope.ClusterScope) (ctrl.Result, error) {
 	name := clusterScope.LinodeCluster.Spec.NodeBalancerFirewallRef.Name
 	namespace := clusterScope.LinodeCluster.Spec.NodeBalancerFirewallRef.Namespace
 	if namespace == "" {
@@ -321,7 +335,7 @@ func (r *LinodeClusterReconciler) reconcilePreflightLinodeFirewallCheck(ctx cont
 	clusterScope.LinodeCluster.SetCondition(metav1.Condition{
 		Type:   ConditionPreflightLinodeNBFirewallReady,
 		Status: metav1.ConditionTrue,
-		Reason: "LinodeFirewallReady", // We have to set the reason to not fail object patching
+		Reason: LinodeFirewallReadyReason, // We have to set the reason to not fail object patching
 	})
 
 	return ctrl.Result{}, nil
@@ -378,7 +392,11 @@ func (r *LinodeClusterReconciler) reconcilePreflightLinodeVPCCheck(ctx context.C
 		},
 	}
 	if err := clusterScope.Client.Get(ctx, client.ObjectKeyFromObject(&linodeVPC), &linodeVPC); err != nil {
-		logger.Error(err, "Failed to fetch LinodeVPC")
+		if !apierrors.IsNotFound(err) {
+			logger.Error(err, "Failed to fetch LinodeVPC")
+		} else {
+			logger.Info("LinodeVPC not yet available", "vpc", client.ObjectKeyFromObject(&linodeVPC))
+		}
 		if reconciler.HasStaleCondition(clusterScope.LinodeCluster.GetCondition(ConditionPreflightLinodeVPCReady),
 			reconciler.DefaultTimeout(r.ReconcileTimeout, reconciler.DefaultClusterControllerReconcileTimeout)) {
 			clusterScope.LinodeCluster.SetCondition(metav1.Condition{
@@ -415,8 +433,8 @@ func (r *LinodeClusterReconciler) reconcilePreflightLinodeVPCCheck(ctx context.C
 }
 
 func (r *LinodeClusterReconciler) setFailureReason(clusterScope *scope.ClusterScope, failureReason, failureMessage string) {
-	clusterScope.LinodeCluster.Status.FailureReason = util.Pointer(failureReason)
-	clusterScope.LinodeCluster.Status.FailureMessage = util.Pointer(failureMessage)
+	clusterScope.LinodeCluster.Status.FailureReason = new(failureReason)
+	clusterScope.LinodeCluster.Status.FailureMessage = new(failureMessage)
 
 	clusterScope.LinodeCluster.SetCondition(metav1.Condition{
 		Type:    clusterv1.ReadyCondition,
@@ -534,6 +552,22 @@ func (r *LinodeClusterReconciler) SetupWithManager(mgr ctrl.Manager, options crc
 				kutil.ClusterToInfrastructureMapFunc(context.TODO(), infrav1alpha2.GroupVersion.WithKind("LinodeCluster"), mgr.GetClient(), &infrav1alpha2.LinodeCluster{}),
 			),
 			builder.WithPredicates(predicates.ClusterPausedTransitionsOrInfrastructureProvisioned(mgr.GetScheme(), mgr.GetLogger())),
+		).
+		Watches(
+			&clusterv1.Machine{},
+			handler.EnqueueRequestsFromMapFunc(machineToLinodeCluster(r.TracedClient(), mgr.GetLogger())),
+			builder.WithPredicates(predicate.Funcs{
+				CreateFunc: func(e event.CreateEvent) bool { return false },
+				UpdateFunc: func(e event.UpdateEvent) bool {
+					if e.ObjectOld == nil || e.ObjectNew == nil {
+						return false
+					}
+					_, isControlPlane := e.ObjectNew.GetLabels()[clusterv1.MachineControlPlaneLabel]
+					return isControlPlane
+				},
+				DeleteFunc:  func(event.DeleteEvent) bool { return false },
+				GenericFunc: func(event.GenericEvent) bool { return false },
+			}),
 		).
 		Watches(
 			&infrav1alpha2.LinodeMachine{},

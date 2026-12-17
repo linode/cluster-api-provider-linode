@@ -25,43 +25,42 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
-	"github.com/linode/linodego"
+	"github.com/linode/linodego/v3"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/util/validation/field"
-	"k8s.io/utils/ptr"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/linode/cluster-api-provider-linode/clients"
+	"github.com/linode/cluster-api-provider-linode/cloud/scope"
+	"github.com/linode/cluster-api-provider-linode/internal/credentials"
 	"github.com/linode/cluster-api-provider-linode/observability/wrappers/linodeclient"
 )
 
 const (
+	useAPIURLFromEndpoint = true
+
 	// defaultClientTimeout is the default timeout for a client Linode API call
 	defaultClientTimeout = time.Second * 10
-	// minLabelLength is the minimum length for a Linode resource label
-	minLabelLength = 3
-	// maxLabelLength is the maximum length for a Linode resource label
-	maxLabelLength    = 32
-	labelLengthDetail = "must be between 3 and 32 characters"
+	// labelLengthDetailFormat is the error detail template shared by every resource's label length check
+	labelLengthDetailFormat = "must be between %d and %d characters"
 )
 
-func validateLabelLength(label string, path *field.Path) *field.Error {
-	if len(label) < minLabelLength || len(label) > maxLabelLength {
-		return field.Invalid(path, label, labelLengthDetail)
+func validateLabelLength(label string, minLength, maxLength int, path *field.Path) *field.Error {
+	if len(label) < minLength || len(label) > maxLength {
+		return field.Invalid(path, label, fmt.Sprintf(labelLengthDetailFormat, minLength, maxLength))
 	}
 
 	return nil
 }
 
-func validateRegion(ctx context.Context, linodegoclient clients.LinodeClient, id string, path *field.Path, capabilities ...string) *field.Error {
+func validateRegion(ctx context.Context, linodegoclient clients.LinodeClient, id string, path *field.Path, capabilities ...linodego.RegionCapability) *field.Error {
 	region, err := linodegoclient.GetRegion(ctx, id)
 	if err != nil {
 		return field.NotFound(path, id)
 	}
 
 	for _, capability := range capabilities {
-		if !slices.Contains(region.Capabilities, capability) {
+		if !slices.Contains(region.Capabilities, string(capability)) {
 			return field.Invalid(path, id, fmt.Sprintf("no capability: %s", capability))
 		}
 	}
@@ -79,69 +78,48 @@ func validateLinodeType(ctx context.Context, linodegoclient clients.LinodeClient
 	return plan, nil
 }
 
-func getCredentialDataFromRef(ctx context.Context, crClient clients.K8sClient, credentialsRef corev1.SecretReference, defaultNamespace string) ([]byte, error) {
-	credSecret, err := getCredentials(ctx, crClient, credentialsRef, defaultNamespace)
-	if err != nil {
-		return nil, err
-	}
-	rawData, ok := credSecret.Data["apiToken"]
-	if !ok {
-		return nil, fmt.Errorf("no %s key in credentials secret %s/%s", "apiToken", credentialsRef.Namespace, credentialsRef.Name)
-	}
-
-	return rawData, nil
-}
-
-func getCredentials(ctx context.Context, crClient clients.K8sClient, credentialsRef corev1.SecretReference, defaultNamespace string) (*corev1.Secret, error) {
-	secretRef := client.ObjectKey{
-		Name:      credentialsRef.Name,
-		Namespace: credentialsRef.Namespace,
-	}
-	if secretRef.Namespace == "" {
-		secretRef.Namespace = defaultNamespace
-	}
-
-	var credSecret corev1.Secret
-	if err := crClient.Get(ctx, secretRef, &credSecret); err != nil {
-		return nil, fmt.Errorf("get credentials secret %s/%s: %w", secretRef.Namespace, secretRef.Name, err)
-	}
-
-	return &credSecret, nil
-}
-
-// setupClientWithCredentials configures a Linode client with credentials the LINODE_TOKEN env variable or
-// a secret reference if it is provided
+// setupClientWithCredentials configures a Linode client with the LINODE_TOKEN env variable or
+// a Secret reference. Object Storage admission keeps the controller endpoint.
 // Returns (skipAPIValidation, client) - skipAPIValidation will be true if credentials cannot be found
 // and API validation should be skipped
 func setupClientWithCredentials(ctx context.Context, crClient clients.K8sClient, credRef *corev1.SecretReference,
-	resourceName, namespace string, logger logr.Logger) (bool, clients.LinodeClient) {
+	resourceName, namespace string, logger logr.Logger, useSecretEndpoint bool) (bool, clients.LinodeClient, error) {
+	newClient, err := linodego.NewClient(&http.Client{Timeout: defaultClientTimeout})
+	if err != nil {
+		logger.Error(err, "failed to create linode client")
+		return false, nil, err
+	}
 	linodeClient := linodeclient.NewLinodeClientWithTracing(
-		ptr.To(linodego.NewClient(&http.Client{Timeout: defaultClientTimeout})),
+		new(newClient),
 		linodeclient.DefaultDecorator(),
 	)
 	credName := ""
-	apiToken := []byte(os.Getenv("LINODE_TOKEN"))
-	var err error
+	data := credentials.CredentialData{Token: os.Getenv("LINODE_TOKEN")}
 	if credRef != nil {
 		credName = credRef.Name
-		apiToken, err = getCredentialDataFromRef(ctx, crClient, *credRef, namespace)
+		data, err = credentials.APICredentialFromSecretRef(ctx, crClient, *credRef, namespace)
 	}
 
 	if err == nil {
+		if !useSecretEndpoint {
+			data.URL = ""
+		}
+		if err := scope.ConfigureLinodeClient(linodeClient, data); err != nil {
+			return false, nil, err
+		}
 		logger.Info("creating a verified linode client for create request", "name", resourceName)
-		linodeClient.SetToken(string(apiToken))
-		return false, linodeClient
+		return false, linodeClient, nil
 	}
 
 	// Handle error cases
 	if apierrors.IsNotFound(err) {
 		logger.Info("credentials secret not found, skipping API validation",
 			"name", resourceName, "secret", credName)
-		return true, linodeClient
+		return true, linodeClient, nil
 	}
 
 	// For other errors, log the error but return the default client
 	// The caller should handle validation with the default client
 	logger.Error(err, "failed getting credentials from secret ref", "name", resourceName)
-	return false, linodeClient
+	return false, linodeClient, nil
 }

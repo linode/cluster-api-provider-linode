@@ -27,7 +27,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/linode/linodego"
+	"github.com/linode/linodego/v3"
 	"go4.org/netipx"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -46,11 +46,13 @@ var (
 	//
 	// [Valid IPv4 Ranges for a Subnet]: https://www.linode.com/docs/products/networking/vpc/guides/subnets/#valid-ipv4-ranges
 	LinodeVPCSubnetReserved = mustParseIPSet("192.168.128.0/17")
+)
 
-	// IPv4 private address space as defined in [RFC 1918].
-	//
-	// [RFC 1918]: https://datatracker.ietf.org/doc/html/rfc1918
-	privateIPv4 = mustParseIPSet("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
+const (
+	// minLinodeVPCLabelLength is the minimum length for a Linode VPC label
+	minLinodeVPCLabelLength = 1
+	// maxLinodeVPCLabelLength is the maximum length for a Linode VPC label
+	maxLinodeVPCLabelLength = 64
 )
 
 // mustParseIPSet parses the given IP CIDRs as a [go4.org/netipx.IPSet]. It is intended for use with hard-coded strings.
@@ -90,14 +92,21 @@ func (r *linodeVPCValidator) ValidateCreate(ctx context.Context, vpc *infrav1alp
 	spec := vpc.Spec
 	linodevpclog.Info("validate create", "name", vpc.Name)
 
-	skipAPIValidation, linodeClient := setupClientWithCredentials(ctx, r.Client, spec.CredentialsRef,
-		vpc.Name, vpc.GetNamespace(), linodevpclog)
+	// Reject invalid names before building a client or making any Linode API calls.
+	if err := validateLabelLength(vpc.GetName(), minLinodeVPCLabelLength, maxLinodeVPCLabelLength, field.NewPath("metadata").Child("name")); err != nil {
+		return nil, apierrors.NewInvalid(
+			schema.GroupKind{Group: infrav1alpha2.GroupVersion.Group, Kind: "LinodeVPC"},
+			vpc.Name, field.ErrorList{err})
+	}
+
+	skipAPIValidation, linodeClient, err := setupClientWithCredentials(ctx, r.Client, spec.CredentialsRef,
+		vpc.Name, vpc.GetNamespace(), linodevpclog, useAPIURLFromEndpoint)
+	if err != nil {
+		return admission.Warnings{}, err
+	}
 
 	// TODO: instrument with tracing, might need refactor to preserve readability
 	var errs field.ErrorList
-	if err := validateLabelLength(vpc.GetName(), field.NewPath("metadata").Child("name")); err != nil {
-		errs = append(errs, err)
-	}
 	if err := r.validateLinodeVPCSpec(ctx, linodeClient, spec, skipAPIValidation); err != nil {
 		errs = slices.Concat(errs, err)
 	}
@@ -106,7 +115,7 @@ func (r *linodeVPCValidator) ValidateCreate(ctx context.Context, vpc *infrav1alp
 		return nil, nil
 	}
 	return nil, apierrors.NewInvalid(
-		schema.GroupKind{Group: "infrastructure.cluster.x-k8s.io", Kind: "LinodeVPC"},
+		schema.GroupKind{Group: infrav1alpha2.GroupVersion.Group, Kind: "LinodeVPC"},
 		vpc.Name, errs)
 }
 
@@ -130,11 +139,7 @@ func (r *linodeVPCValidator) validateLinodeVPCSpec(ctx context.Context, linodecl
 	// TODO: instrument with tracing, might need refactor to preserve readibility
 	var errs field.ErrorList
 
-	if !skipAPIValidation {
-		if err := validateRegion(ctx, linodeclient, spec.Region, field.NewPath("spec").Child("region"), linodego.CapabilityVPCs); err != nil {
-			errs = append(errs, err)
-		}
-	}
+	// Validate local fields first before making any API calls for validation
 	if err := r.validateLinodeVPCSubnets(spec); err != nil {
 		errs = slices.Concat(errs, err)
 	}
@@ -145,6 +150,12 @@ func (r *linodeVPCValidator) validateLinodeVPCSpec(ctx context.Context, linodecl
 		rangeErr := validateIPv6Range(ipv6Range.Range, ipv6RangePath)
 		if rangeErr != nil {
 			errs = append(errs, rangeErr)
+		}
+	}
+
+	if !skipAPIValidation {
+		if err := validateRegion(ctx, linodeclient, spec.Region, field.NewPath("spec").Child("region"), linodego.CapabilityVPCs); err != nil {
+			errs = append(errs, err)
 		}
 	}
 
@@ -259,9 +270,6 @@ func validateSubnetIPv4CIDR(cidr string, path *field.Path) (*netipx.IPSet, *fiel
 	}
 	if netipx.ComparePrefix(prefix, prefix.Masked()) != 0 {
 		return nil, field.Invalid(path, cidr, errs[0].Error()) // #nosec G602: false positive
-	}
-	if !privateIPv4.ContainsPrefix(prefix) {
-		return nil, field.Invalid(path, cidr, errs[1].Error()) // #nosec G602: false positive
 	}
 	size, _ := netipx.PrefixIPNet(prefix).Mask.Size()
 	if size < minPrefix || size > maxPrefix {

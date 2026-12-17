@@ -3,12 +3,13 @@ package util
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
 	"testing"
 
-	"github.com/linode/linodego"
+	"github.com/linode/linodego/v3"
 	"go.uber.org/mock/gomock"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -94,6 +95,14 @@ func TestIsRetryableError(t *testing.T) {
 		err:  io.ErrUnexpectedEOF,
 		want: true,
 	}, {
+		name: "context deadline exceeded",
+		err:  context.DeadlineExceeded,
+		want: true,
+	}, {
+		name: "wrapped context deadline exceeded",
+		err:  fmt.Errorf("failed to list instances: %w", context.DeadlineExceeded),
+		want: true,
+	}, {
 		name: "not found Linode API error",
 		err: &linodego.Error{
 			Response: nil,
@@ -143,12 +152,12 @@ func TestGetInstanceID(t *testing.T) {
 		wantID:     -1,
 	}, {
 		name:       "invalid provider ID",
-		providerID: Pointer("linode://foobar"),
+		providerID: new("linode://foobar"),
 		wantErr:    true,
 		wantID:     -1,
 	}, {
 		name:       "valid",
-		providerID: Pointer("linode://12345"),
+		providerID: new("linode://12345"),
 		wantErr:    false,
 		wantID:     12345,
 	}}

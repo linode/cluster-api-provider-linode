@@ -19,7 +19,7 @@ package v1alpha2
 import (
 	"slices"
 
-	"github.com/linode/linodego"
+	"github.com/linode/linodego/v3"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -153,6 +153,12 @@ type LinodeMachineSpec struct {
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="Value is immutable"
 	// +optional
 	PlacementGroupRef *corev1.ObjectReference `json:"placementGroupRef,omitempty"`
+
+	// placementGroupID is the ID of an existing placement group to associate with the Linode instance.
+	// It takes precedence over placementGroupRef when both are set.
+	// +optional
+	// +kubebuilder:validation:Minimum=1
+	PlacementGroupID int `json:"placementGroupID,omitempty"`
 
 	// firewallRef is a reference to a firewall object. This makes the linode use the specified firewall.
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="Value is immutable"
@@ -313,6 +319,7 @@ type InstanceConfigInterfaceCreateOptions struct {
 }
 
 // LinodeInterfaceCreateOptions defines the linode network interface config
+// +kubebuilder:validation:XValidation:rule="!has(self.rdmaVPC) || (!has(self.vpc) && !has(self.public) && !has(self.vlan))",message="rdmaVPC is mutually exclusive with vpc, public, and vlan"
 type LinodeInterfaceCreateOptions struct {
 	// firewallID is the ID of the firewall to use for the interface.
 	// +optional
@@ -343,6 +350,35 @@ type LinodeInterfaceCreateOptions struct {
 	// vlan is the VLAN interface configuration for the interface.
 	// +optional
 	VLAN *VLANInterface `json:"vlan,omitempty"`
+
+	// rdmaVPC attaches this interface entry to an RDMA VPC subnet.
+	// Mutually exclusive with vpc, public and vlan.
+	// firewallID is ignored for rdmaVPC entries
+	// NOTE: RDMA VPC interfaces may not currently be available to all users.
+	// +optional
+	RDMAVPC *RDMAVPCInterfaceSpec `json:"rdmaVPC,omitempty"`
+}
+
+// RDMAVPCInterfaceSpec defines an RDMA VPC subnet attachment within a linodeInterfaces entry.
+// Mirrors linodego.RDMAVPCInterfaceCreateOptions. IP address assignment is always auto.
+// Specify either subnetID (direct) or vpcRef+subnetName (resolved at reconcile time).
+// +kubebuilder:validation:XValidation:rule=(has(self.subnetID) && !has(self.vpcRef)) || (!has(self.subnetID) && has(self.vpcRef) && self.subnetName != ""),message="specify either subnetID alone, or both vpcRef and a non-empty subnetName"
+type RDMAVPCInterfaceSpec struct {
+	// subnetID is the ID of the RDMA VPC subnet to attach.
+	// Use when the subnet ID is known upfront. Mutually exclusive with vpcRef/subnetName.
+	// +optional
+	SubnetID *int `json:"subnetID,omitempty"`
+
+	// vpcRef is a reference to a LinodeVPC resource with vpcType=rdma managed by CAPL.
+	// CAPL resolves the subnet ID at reconcile time using subnetName.
+	// Mutually exclusive with subnetID.
+	// +optional
+	VPCRef *corev1.ObjectReference `json:"vpcRef,omitempty"`
+
+	// subnetName is the label of the subnet within the referenced LinodeVPC.
+	// Required when vpcRef is set.
+	// +optional
+	SubnetName string `json:"subnetName,omitempty"`
 }
 
 // InterfaceDefaultRoute defines the default IPv4 and IPv6 routes for an interface
@@ -553,6 +589,11 @@ type LinodeMachineStatus struct {
 	// +patchMergeKey=type
 	Conditions []metav1.Condition `json:"conditions,omitempty" patchStrategy:"merge" patchMergeKey:"type" protobuf:"bytes,1,rep,name=conditions"`
 
+	// initialization provides observations of the LinodeMachine initialization process.
+	// NOTE: Fields in this struct are part of the Cluster API contract and are used to orchestrate initial Cluster provisioning.
+	// +optional
+	Initialization LinodeMachineInitializationStatus `json:"initialization,omitempty,omitzero"`
+
 	// ready is true when the provider resource is ready.
 	// +optional
 	// +kubebuilder:default=false
@@ -619,6 +660,15 @@ type LinodeMachineStatus struct {
 	// +optional
 	// +listType=set
 	Tags []string `json:"tags,omitempty"`
+}
+
+// LinodeMachineInitializationStatus provides observations of the LinodeMachine initialization process.
+// +kubebuilder:validation:MinProperties=1
+type LinodeMachineInitializationStatus struct {
+	// provisioned is true when the infrastructure provider reports that the Machine's infrastructure is fully provisioned.
+	// NOTE: this field is part of the Cluster API contract, and it is used to orchestrate initial Cluster provisioning.
+	// +optional
+	Provisioned *bool `json:"provisioned,omitempty"`
 }
 
 // +kubebuilder:object:root=true

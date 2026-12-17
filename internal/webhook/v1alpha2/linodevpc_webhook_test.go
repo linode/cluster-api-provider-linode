@@ -19,20 +19,26 @@ package v1alpha2
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"slices"
+	"sync/atomic"
 	"testing"
 
-	"github.com/linode/linodego"
+	"github.com/linode/linodego/v3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	infrav1alpha2 "github.com/linode/cluster-api-provider-linode/api/v1alpha2"
+	"github.com/linode/cluster-api-provider-linode/internal/credentials"
 	"github.com/linode/cluster-api-provider-linode/mock"
 
 	. "github.com/linode/cluster-api-provider-linode/mock/mocktest"
@@ -52,7 +58,7 @@ func TestValidateLinodeVPC(t *testing.T) {
 			},
 		}
 		region                        = linodego.Region{ID: "test"}
-		capabilities                  = []string{linodego.CapabilityVPCs}
+		capabilities                  = []string{string(linodego.CapabilityVPCs)}
 		capabilities_zero             = []string{}
 		regionNotFoundError           = "spec.region: Not found: \"example\""
 		vpcCapabilityError            = "spec.region: Invalid value: \"example\": no capability: VPCs"
@@ -278,7 +284,7 @@ func TestValidateLinodeVPC(t *testing.T) {
 				}),
 				Result("error", func(ctx context.Context, mck Mock) {
 					vpc := vpc
-					vpc.Spec.Subnets = []infrav1alpha2.VPCSubnetCreateOptions{{Label: "foo", IPv4: "10.0.0.0/8", IPv6Range: []infrav1alpha2.VPCSubnetCreateOptionsIPv6{{Range: ptr.To("")}}}}
+					vpc.Spec.Subnets = []infrav1alpha2.VPCSubnetCreateOptions{{Label: "foo", IPv4: "10.0.0.0/8", IPv6Range: []infrav1alpha2.VPCSubnetCreateOptionsIPv6{{Range: new("")}}}}
 					errs := validator.validateLinodeVPCSpec(ctx, mck.LinodeClient, vpc.Spec, SkipAPIValidation)
 					for _, err := range errs {
 						require.Error(t, err)
@@ -303,7 +309,7 @@ func TestValidateVPCIPv6Ranges(t *testing.T) {
 			},
 		}
 		region                     = linodego.Region{ID: "test"}
-		capabilities               = []string{linodego.CapabilityVPCs}
+		capabilities               = []string{string(linodego.CapabilityVPCs)}
 		ErrorIPv6RangeInvalid      = "spec.IPv6Range[0].Range: Invalid value: \"48\": IPv6 range must be either 'auto', valid IPv6 prefix or start with /. Example: auto, /52, 2001:db8::/52"
 		ErrorIPv6RangeInvalidChars = "spec.IPv6Range[0].Range: Invalid value: \"/a48\": IPv6 range doesn't contain a valid number after /"
 		ErrorIPv6RangeOutOfRange   = "spec.IPv6Range[0].Range: Invalid value: \"/130\": IPv6 range must be between /0 and /128"
@@ -321,10 +327,10 @@ func TestValidateVPCIPv6Ranges(t *testing.T) {
 				Result("success", func(ctx context.Context, mck Mock) {
 					vpc := vpc
 					vpc.Spec.IPv6Range = []infrav1alpha2.VPCCreateOptionsIPv6{
-						{Range: ptr.To("/48")},
-						{Range: ptr.To("/52")},
-						{Range: ptr.To("auto")},
-						{Range: ptr.To("2001:db8::/52")},
+						{Range: new("/48")},
+						{Range: new("/52")},
+						{Range: new("auto")},
+						{Range: new("2001:db8::/52")},
 					}
 					errs := validator.validateLinodeVPCSpec(ctx, mck.LinodeClient, vpc.Spec, SkipAPIValidation)
 					require.Empty(t, errs)
@@ -339,10 +345,10 @@ func TestValidateVPCIPv6Ranges(t *testing.T) {
 				Result("success", func(ctx context.Context, mck Mock) {
 					vpc := vpc
 					vpc.Spec.Subnets = []infrav1alpha2.VPCSubnetCreateOptions{
-						{Label: "foo", IPv4: "10.0.0.0/24", IPv6Range: []infrav1alpha2.VPCSubnetCreateOptionsIPv6{{Range: ptr.To("/52")}}},
-						{Label: "bar", IPv4: "10.0.1.0/24", IPv6Range: []infrav1alpha2.VPCSubnetCreateOptionsIPv6{{Range: ptr.To("/64")}}},
-						{Label: "buzz", IPv4: "10.0.2.0/24", IPv6Range: []infrav1alpha2.VPCSubnetCreateOptionsIPv6{{Range: ptr.To("auto")}}},
-						{Label: "bazz", IPv4: "10.0.3.0/24", IPv6Range: []infrav1alpha2.VPCSubnetCreateOptionsIPv6{{Range: ptr.To("2001:db8::/56")}}},
+						{Label: "foo", IPv4: "10.0.0.0/24", IPv6Range: []infrav1alpha2.VPCSubnetCreateOptionsIPv6{{Range: new("/52")}}},
+						{Label: "bar", IPv4: "10.0.1.0/24", IPv6Range: []infrav1alpha2.VPCSubnetCreateOptionsIPv6{{Range: new("/64")}}},
+						{Label: "buzz", IPv4: "10.0.2.0/24", IPv6Range: []infrav1alpha2.VPCSubnetCreateOptionsIPv6{{Range: new("auto")}}},
+						{Label: "bazz", IPv4: "10.0.3.0/24", IPv6Range: []infrav1alpha2.VPCSubnetCreateOptionsIPv6{{Range: new("2001:db8::/56")}}},
 					}
 					errs := validator.validateLinodeVPCSpec(ctx, mck.LinodeClient, vpc.Spec, SkipAPIValidation)
 					require.Empty(t, errs)
@@ -359,7 +365,7 @@ func TestValidateVPCIPv6Ranges(t *testing.T) {
 				Result("error", func(ctx context.Context, mck Mock) {
 					vpc := vpc
 					vpc.Spec.IPv6Range = []infrav1alpha2.VPCCreateOptionsIPv6{
-						{Range: ptr.To("48")},
+						{Range: new("48")},
 					}
 					errs := validator.validateLinodeVPCSpec(ctx, mck.LinodeClient, vpc.Spec, SkipAPIValidation)
 					for _, err := range errs {
@@ -376,7 +382,7 @@ func TestValidateVPCIPv6Ranges(t *testing.T) {
 				Result("error", func(ctx context.Context, mck Mock) {
 					vpc := vpc
 					vpc.Spec.IPv6Range = []infrav1alpha2.VPCCreateOptionsIPv6{
-						{Range: ptr.To("/a48")},
+						{Range: new("/a48")},
 					}
 					errs := validator.validateLinodeVPCSpec(ctx, mck.LinodeClient, vpc.Spec, SkipAPIValidation)
 					for _, err := range errs {
@@ -393,7 +399,7 @@ func TestValidateVPCIPv6Ranges(t *testing.T) {
 				Result("error", func(ctx context.Context, mck Mock) {
 					vpc := vpc
 					vpc.Spec.IPv6Range = []infrav1alpha2.VPCCreateOptionsIPv6{
-						{Range: ptr.To("/130")},
+						{Range: new("/130")},
 					}
 					errs := validator.validateLinodeVPCSpec(ctx, mck.LinodeClient, vpc.Spec, SkipAPIValidation)
 					for _, err := range errs {
@@ -463,7 +469,7 @@ func TestValidateCreateLinodeVPC(t *testing.T) {
 				}),
 				Result("error", func(ctx context.Context, mck Mock) {
 					_, err := validator.ValidateCreate(ctx, &vpcLongName)
-					assert.ErrorContains(t, err, labelLengthDetail)
+					assert.ErrorContains(t, err, fmt.Sprintf(labelLengthDetailFormat, minLinodeVPCLabelLength, maxLinodeVPCLabelLength))
 				}),
 			),
 		),
@@ -487,13 +493,88 @@ func TestValidateCreateLinodeVPC(t *testing.T) {
 						}).AnyTimes()
 				}),
 				Result("valid", func(ctx context.Context, mck Mock) {
-					str, err := getCredentialDataFromRef(ctx, mockK8sClient, *credentialsRefVPC.Spec.CredentialsRef, vpc.GetNamespace())
+					data, err := credentials.APICredentialFromSecretRef(ctx, mockK8sClient, *credentialsRefVPC.Spec.CredentialsRef, vpc.GetNamespace())
 					require.NoError(t, err)
-					assert.Equal(t, []byte("token"), str)
+					assert.Equal(t, "token", data.Token)
 				}),
 			),
 		),
 	)
+}
+
+func TestValidateCreateLinodeVPCUsesSecretEndpoint(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		token    string
+		wantAuth string
+		wantErr  string
+	}{
+		{name: "Secret token", token: "secret-token", wantAuth: "Bearer secret-token"},
+		{name: "empty Secret token rejects override", wantErr: "failed to configure linode client: token cannot be blank"},
+		{name: "blank Secret token rejects override", token: " ", wantErr: "failed to configure linode client: token cannot be blank"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			var contactedEndpoint atomic.Bool
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				contactedEndpoint.Store(true)
+				assert.Equal(t, "/v4beta/regions/us-ord", r.URL.Path)
+				assert.Equal(t, tt.wantAuth, r.Header.Get("Authorization"))
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = fmt.Fprintf(w, `{"id":"us-ord","capabilities":[%q]}`, linodego.CapabilityVPCs)
+			}))
+			t.Cleanup(server.Close)
+
+			k8s := mock.NewMockK8sClient(gomock.NewController(t))
+			key := client.ObjectKey{Name: "credentials", Namespace: "example"}
+			k8s.EXPECT().Get(gomock.Any(), key, gomock.Any()).SetArg(2, corev1.Secret{Data: map[string][]byte{
+				"apiToken": []byte(tt.token),
+				"apiurl":   []byte(server.URL + "/v4beta"),
+			}}).Return(nil)
+			vpc := &infrav1alpha2.LinodeVPC{
+				Name:      "example-vpc",
+				Namespace: key.Namespace,
+				Spec: infrav1alpha2.LinodeVPCSpec{
+					Region:         "us-ord",
+					CredentialsRef: &corev1.SecretReference{Name: key.Name},
+				},
+			}
+
+			validator := &linodeVPCValidator{Client: k8s}
+			_, err := validator.ValidateCreate(t.Context(), vpc)
+			if tt.wantErr != "" {
+				require.EqualError(t, err, tt.wantErr)
+				assert.False(t, contactedEndpoint.Load(), "rejected override contacted the endpoint")
+				return
+			}
+			require.NoError(t, err)
+			assert.True(t, contactedEndpoint.Load(), "accepted override did not contact the endpoint")
+		})
+	}
+}
+
+func TestValidateCreateLinodeVPCWithMissingCredentialsSecret(t *testing.T) {
+	t.Parallel()
+	k8s := mock.NewMockK8sClient(gomock.NewController(t))
+	key := client.ObjectKey{Name: "credentials", Namespace: "example"}
+	k8s.EXPECT().Get(gomock.Any(), key, gomock.Any()).
+		Return(apierrors.NewNotFound(schema.GroupResource{Resource: "secrets"}, key.Name))
+	vpc := &infrav1alpha2.LinodeVPC{
+		ObjectMeta: metav1.ObjectMeta{Name: "example-vpc", Namespace: key.Namespace},
+		Spec: infrav1alpha2.LinodeVPCSpec{
+			Region:         "unused-test-region",
+			CredentialsRef: &corev1.SecretReference{Name: key.Name},
+		},
+	}
+
+	validator := &linodeVPCValidator{Client: k8s}
+	_, err := validator.ValidateCreate(t.Context(), vpc)
+	require.NoError(t, err)
 }
 
 func TestValidateLinodeVPCUpdate(t *testing.T) {

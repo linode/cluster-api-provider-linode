@@ -8,7 +8,7 @@ import (
 	"strings"
 
 	"github.com/go-logr/logr"
-	"github.com/linode/linodego"
+	"github.com/linode/linodego/v3"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/cluster-api/api/core/v1beta2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -136,7 +136,7 @@ func EnsureNodeBalancer(ctx context.Context, clusterScope *scope.ClusterScope, l
 	logger.Info(fmt.Sprintf("Creating NodeBalancer %s", clusterScope.LinodeCluster.Name))
 
 	createConfig := linodego.NodeBalancerCreateOptions{
-		Label:  util.Pointer(clusterScope.LinodeCluster.Name),
+		Label:  new(clusterScope.LinodeCluster.Name),
 		Region: clusterScope.LinodeCluster.Spec.Region,
 		Tags:   []string{string(clusterScope.LinodeCluster.UID)},
 	}
@@ -160,12 +160,7 @@ func EnsureNodeBalancer(ctx context.Context, clusterScope *scope.ClusterScope, l
 	if clusterScope.LinodeCluster.Spec.Network.NodeBalancerFirewallID != nil {
 		firewallID := *clusterScope.LinodeCluster.Spec.Network.NodeBalancerFirewallID
 		logger.Info("Using direct NodeBalancerFirewallID", "firewallID", firewallID)
-		firewall, err := clusterScope.LinodeClient.GetFirewall(ctx, firewallID)
-		if err != nil {
-			logger.Error(err, "Failed to fetch Linode Firewall from the Linode API")
-			return nil, err
-		}
-		createConfig.FirewallID = firewall.ID
+		createConfig.FirewallID = firewallID
 	} else if clusterScope.LinodeCluster.Spec.NodeBalancerFirewallRef != nil {
 		// Only use NodeBalancerFirewallRef if no direct ID is provided
 		firewallID, err := getFirewallID(ctx, clusterScope, logger)

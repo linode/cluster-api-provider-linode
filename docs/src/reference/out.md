@@ -379,6 +379,23 @@ _Appears in:_
 | `status` _[LinodeClusterStatus](#linodeclusterstatus)_ | status is the observed state of the LinodeCluster. |  | Optional: \{\} <br /> |
 
 
+#### LinodeClusterInitializationStatus
+
+
+
+LinodeClusterInitializationStatus provides observations of the LinodeCluster initialization process.
+
+_Validation:_
+- MinProperties: 1
+
+_Appears in:_
+- [LinodeClusterStatus](#linodeclusterstatus)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `provisioned` _boolean_ | provisioned is true when the infrastructure provider reports that the Cluster's infrastructure is fully provisioned.<br />NOTE: this field is part of the Cluster API contract, and it is used to orchestrate initial Cluster provisioning. |  | Optional: \{\} <br /> |
+
+
 #### LinodeClusterList
 
 
@@ -437,6 +454,7 @@ _Appears in:_
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
 | `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#condition-v1-meta) array_ | conditions define the current service state of the LinodeCluster. |  | Optional: \{\} <br /> |
+| `initialization` _[LinodeClusterInitializationStatus](#linodeclusterinitializationstatus)_ | initialization provides observations of the LinodeCluster initialization process.<br />NOTE: Fields in this struct are part of the Cluster API contract and are used to orchestrate initial Cluster provisioning. |  | MinProperties: 1 <br />Optional: \{\} <br /> |
 | `ready` _boolean_ | ready denotes that the cluster (infrastructure) is ready. |  | Optional: \{\} <br /> |
 | `failureReason` _string_ | failureReason will be set in the event that there is a terminal problem<br />reconciling the LinodeCluster and will contain a succinct value suitable<br />for machine interpretation. |  | Optional: \{\} <br /> |
 | `failureMessage` _string_ | failureMessage will be set in the event that there is a terminal problem<br />reconciling the LinodeCluster and will contain a more verbose string suitable<br />for logging and human consumption. |  | Optional: \{\} <br /> |
@@ -621,6 +639,7 @@ _Appears in:_
 | `public` _[PublicInterfaceCreateOptions](#publicinterfacecreateoptions)_ | public is the public interface configuration for the interface. |  | Optional: \{\} <br /> |
 | `vpc` _[VPCInterfaceCreateOptions](#vpcinterfacecreateoptions)_ | vpc is the VPC interface configuration for the interface. |  | Optional: \{\} <br /> |
 | `vlan` _[VLANInterface](#vlaninterface)_ | vlan is the VLAN interface configuration for the interface. |  | Optional: \{\} <br /> |
+| `rdmaVPC` _[RDMAVPCInterfaceSpec](#rdmavpcinterfacespec)_ | rdmaVPC attaches this interface entry to an RDMA VPC subnet.<br />Mutually exclusive with vpc, public and vlan.<br />firewallID is ignored for rdmaVPC entries<br />NOTE: RDMA VPC interfaces may not currently be available to all users. |  | Optional: \{\} <br /> |
 
 
 #### LinodeMachine
@@ -643,6 +662,23 @@ _Appears in:_
 | `metadata` _[ObjectMeta](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#objectmeta-v1-meta)_ | Refer to Kubernetes API documentation for fields of `metadata`. |  | Optional: \{\} <br /> |
 | `spec` _[LinodeMachineSpec](#linodemachinespec)_ | spec defines the specification of desired behavior for the LinodeMachine. |  | Required: \{\} <br /> |
 | `status` _[LinodeMachineStatus](#linodemachinestatus)_ | status defines the observed state of LinodeMachine. |  | Optional: \{\} <br /> |
+
+
+#### LinodeMachineInitializationStatus
+
+
+
+LinodeMachineInitializationStatus provides observations of the LinodeMachine initialization process.
+
+_Validation:_
+- MinProperties: 1
+
+_Appears in:_
+- [LinodeMachineStatus](#linodemachinestatus)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `provisioned` _boolean_ | provisioned is true when the infrastructure provider reports that the Machine's infrastructure is fully provisioned.<br />NOTE: this field is part of the Cluster API contract, and it is used to orchestrate initial Cluster provisioning. |  | Optional: \{\} <br /> |
 
 
 #### LinodeMachineList
@@ -701,6 +737,7 @@ _Appears in:_
 | `credentialsRef` _[SecretReference](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#secretreference-v1-core)_ | credentialsRef is a reference to a Secret that contains the credentials<br />to use for provisioning this machine. If not supplied then these<br />credentials will be used in-order:<br />  1. LinodeMachine<br />  2. Owner LinodeCluster<br />  3. Controller |  | Optional: \{\} <br /> |
 | `configuration` _[InstanceConfiguration](#instanceconfiguration)_ | configuration is the Akamai instance configuration OS,<br />if not specified, this defaults to the default configuration associated to the instance. |  | Optional: \{\} <br /> |
 | `placementGroupRef` _[ObjectReference](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#objectreference-v1-core)_ | placementGroupRef is a reference to a placement group object. This makes the linode to be launched in that specific group. |  | Optional: \{\} <br /> |
+| `placementGroupID` _integer_ | placementGroupID is the ID of an existing placement group to associate with the Linode instance.<br />It takes precedence over placementGroupRef when both are set. |  | Minimum: 1 <br />Optional: \{\} <br /> |
 | `firewallRef` _[ObjectReference](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#objectreference-v1-core)_ | firewallRef is a reference to a firewall object. This makes the linode use the specified firewall. |  | Optional: \{\} <br /> |
 | `vpcRef` _[ObjectReference](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#objectreference-v1-core)_ | vpcRef is a reference to a LinodeVPC resource. If specified, this takes precedence over<br />the cluster-level VPC configuration for multi-region support. |  | Optional: \{\} <br /> |
 | `vpcID` _integer_ | vpcID is the ID of an existing VPC in Linode. This allows using a VPC that is not managed by CAPL. |  | Optional: \{\} <br /> |
@@ -723,6 +760,7 @@ _Appears in:_
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
 | `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#condition-v1-meta) array_ | conditions define the current service state of the LinodeMachine. |  | Optional: \{\} <br /> |
+| `initialization` _[LinodeMachineInitializationStatus](#linodemachineinitializationstatus)_ | initialization provides observations of the LinodeMachine initialization process.<br />NOTE: Fields in this struct are part of the Cluster API contract and are used to orchestrate initial Cluster provisioning. |  | MinProperties: 1 <br />Optional: \{\} <br /> |
 | `ready` _boolean_ | ready is true when the provider resource is ready. | false | Optional: \{\} <br /> |
 | `addresses` _MachineAddress array_ | addresses contains the Linode instance associated addresses. |  | Optional: \{\} <br /> |
 | `cloudinitMetadataSupport` _boolean_ | cloudinitMetadataSupport determines whether to use cloud-init or not.<br />Deprecated: stackscript are no longer in use, so this field is not used. | true | Optional: \{\} <br /> |
@@ -823,6 +861,7 @@ _Appears in:_
 | `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#condition-v1-meta) array_ | conditions define the current service state of the LinodeMachineTemplate |  | Optional: \{\} <br /> |
 | `tags` _string array_ | tags that are currently applied to the LinodeMachineTemplate. |  | Optional: \{\} <br /> |
 | `firewallID` _integer_ | firewallID that is currently applied to the LinodeMachineTemplate. |  | Optional: \{\} <br /> |
+| `placementGroupID` _integer_ | placementGroupID that is currently associated with the LinodeMachineTemplate |  | Optional: \{\} <br /> |
 
 
 #### LinodeNBPortConfig
@@ -1168,8 +1207,11 @@ _Appears in:_
 | `description` _string_ | description is the description of the VPC. |  | Optional: \{\} <br /> |
 | `region` _string_ | region is the region to create the VPC in. |  | MinLength: 1 <br />Required: \{\} <br /> |
 | `ipv6` _VPCIPv6Range array_ | ipv6 is a list of IPv6 ranges allocated to the VPC.<br />Once ranges are allocated based on the IPv6Range field, they will be<br />added to this field. |  | Optional: \{\} <br /> |
+| `ipv4` _VPCIPv4Range array_ | ipv4 is a list of IPv4 ranges allocated to the VPC.<br />Once ranges are allocated based on the IPv4Range field, they will be<br />added to this field. |  | Optional: \{\} <br /> |
 | `ipv6Range` _[VPCCreateOptionsIPv6](#vpccreateoptionsipv6) array_ | ipv6Range is a list of IPv6 ranges to allocate to the VPC.<br />If not specified, the VPC will not have an IPv6 range allocated.<br />Once ranges are allocated, they will be added to the IPv6 field. |  | Optional: \{\} <br /> |
+| `ipv4Range` _string array_ | ipv4Range is a list of IPv4 ranges to allocate to the VPC.<br />If not specified, the VPC will not have an IPv4 range allocated.<br />Once ranges are allocated, they will be added to the IPv4 field. |  | Optional: \{\} <br /> |
 | `subnets` _[VPCSubnetCreateOptions](#vpcsubnetcreateoptions) array_ | subnets is a list of subnets to create in the VPC. |  | Optional: \{\} <br /> |
+| `vpcType` _[VPCType](#vpctype)_ | vpcType is the type of VPC to create. Valid values are "regular" and "rdma".<br />Defaults to "regular". Set to "rdma" to create a GPUDirect RDMA VPC.<br />NOTE: RDMA VPCs may not currently be available to all users. | regular | Enum: [regular rdma] <br />Optional: \{\} <br /> |
 | `retain` _boolean_ | retain allows you to keep the VPC after the LinodeVPC object is deleted.<br />This is useful if you want to use an existing VPC that was not created by this controller.<br />If set to true, the controller will not delete the VPC resource in Linode.<br />Defaults to false. | false | Optional: \{\} <br /> |
 | `credentialsRef` _[SecretReference](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#secretreference-v1-core)_ | credentialsRef is a reference to a Secret that contains the credentials to use for provisioning this VPC.<br />If not supplied, then the credentials of the controller will be used. |  | Optional: \{\} <br /> |
 
@@ -1277,6 +1319,7 @@ _Appears in:_
 | --- | --- | --- | --- |
 | `presignedURLDuration` _[Duration](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#duration-v1-meta)_ | presignedURLDuration defines the duration for which presigned URLs are valid.<br />This is used to generate presigned URLs for S3 Bucket objects, which are used by<br />control-plane and worker nodes to fetch bootstrap data. |  | Optional: \{\} <br /> |
 | `credentialsRef` _[SecretReference](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#secretreference-v1-core)_ | credentialsRef is a reference to a Secret that contains the credentials to use for accessing the Cluster Object Store. |  | Optional: \{\} <br /> |
+| `secondaryCredentialsRef` _[SecretReference](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#secretreference-v1-core)_ | secondaryCredentialsRef is an optional reference to a Secret that contains credentials for a secondary<br />Cluster Object Store. It is used only when the primary Object Store cannot upload bootstrap data and<br />generate a non-empty presigned URL. |  | Optional: \{\} <br /> |
 
 
 #### PublicInterfaceCreateOptions
@@ -1359,6 +1402,26 @@ _Appears in:_
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
 | `range` _string_ | range is the IPv6 range for the public interface. |  | MinLength: 1 <br />Required: \{\} <br /> |
+
+
+#### RDMAVPCInterfaceSpec
+
+
+
+RDMAVPCInterfaceSpec defines an RDMA VPC subnet attachment within a linodeInterfaces entry.
+Mirrors linodego.RDMAVPCInterfaceCreateOptions. IP address assignment is always auto.
+Specify either subnetID (direct) or vpcRef+subnetName (resolved at reconcile time).
+
+
+
+_Appears in:_
+- [LinodeInterfaceCreateOptions](#linodeinterfacecreateoptions)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `subnetID` _integer_ | subnetID is the ID of the RDMA VPC subnet to attach.<br />Use when the subnet ID is known upfront. Mutually exclusive with vpcRef/subnetName. |  | Optional: \{\} <br /> |
+| `vpcRef` _[ObjectReference](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#objectreference-v1-core)_ | vpcRef is a reference to a LinodeVPC resource with vpcType=rdma managed by CAPL.<br />CAPL resolves the subnet ID at reconcile time using subnetName.<br />Mutually exclusive with subnetID. |  | Optional: \{\} <br /> |
+| `subnetName` _string_ | subnetName is the label of the subnet within the referenced LinodeVPC.<br />Required when vpcRef is set. |  | Optional: \{\} <br /> |
 
 
 #### VLANInterface

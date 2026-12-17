@@ -23,7 +23,7 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
-	"github.com/linode/linodego"
+	"github.com/linode/linodego/v3"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -159,8 +159,8 @@ func (r *LinodeObjectStorageKeyReconciler) reconcile(ctx context.Context, keySco
 }
 
 func (r *LinodeObjectStorageKeyReconciler) setFailure(keyScope *scope.ObjectStorageKeyScope, failureReason, failureMessage string) {
-	keyScope.Key.Status.FailureMessage = util.Pointer(failureMessage)
-	keyScope.Key.Status.FailureReason = util.Pointer(failureReason)
+	keyScope.Key.Status.FailureMessage = new(failureMessage)
+	keyScope.Key.Status.FailureReason = new(failureReason)
 	keyScope.Key.SetCondition(metav1.Condition{
 		Type:    clusterv1.ReadyCondition,
 		Status:  metav1.ConditionFalse,
