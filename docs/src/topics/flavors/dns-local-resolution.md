@@ -62,30 +62,48 @@ The inventory holds the same addresses as the public A/AAAA records:
 
 ## Opt-in via CoreDNS
 
-Configure the management cluster's CoreDNS to serve the zone from these Services using the
-[`k8s_external`](https://coredns.io/plugins/k8s_external/) plugin with the `headless` directive.
-Because `k8s_external` expects `<service>.<namespace>.<zone>`, use `rewrite` to insert the
-namespace so the real endpoint (`<subdomain>.<rootdomain>`) keeps working:
+Configure the management cluster's CoreDNS to answer for the endpoint hostname from these
+objects with the [`k8s_external`](https://coredns.io/plugins/k8s_external/) plugin and its
+`headless` option. `k8s_external` answers for `<service>.<namespace>.<zone>`, so a
+[`rewrite`](https://coredns.io/plugins/rewrite/) rule maps the endpoint hostname to the
+`Service`, and `answer auto` restores the original name in the response.
+
+First look up the `Service` name for the hostname, for example `test-cluster-abc123.test.net`
+in namespace `default`:
+
+```bash
+kubectl get service -n default -l app.kubernetes.io/managed-by=cluster-api-provider-linode \
+  -o jsonpath='{range .items[?(@.metadata.annotations.infrastructure\.cluster\.x-k8s\.io/control-plane-endpoint-host=="test-cluster-abc123.test.net")]}{.metadata.name}{end}'
+```
+
+Then add a `rewrite` rule for each hostname and one `k8s_external` block for the root domain
+to the existing `.:53` server block, next to the `kubernetes` plugin:
 
 ```corefile
-test.net {
-    kubernetes cluster.local
-    rewrite continue {
-        name regex (.*)\.test\.net {1}.default.test.net
+.:53 {
+    errors
+    rewrite name exact test-cluster-abc123.test.net test-cluster-abc123.default.test.net answer auto
+    kubernetes cluster.local in-addr.arpa ip6.arpa {
+        pods insecure
+        fallthrough in-addr.arpa ip6.arpa
     }
     k8s_external test.net {
         headless
+        fallthrough
     }
-    fallthrough
+    forward . /etc/resolv.conf
+    cache 30
 }
 ```
 
-This example assumes a single-label subdomain. For a multi-label subdomain, rewrite to the
-`Service` name described above.
+`fallthrough` inside `k8s_external` passes every other name in `test.net` on to `forward`, so
+it still resolves through public DNS. Plugin order in a server block is fixed by CoreDNS, so
+`rewrite` always runs before `kubernetes` and `k8s_external`.
 
-With this, a query for `test-cluster-abc123.test.net` resolves immediately from the
-management cluster's live state, returning the published control plane addresses in
-round-robin: the same set as the external records, without the propagation wait.
+With this, a query for `test-cluster-abc123.test.net` from the management cluster returns
+the published control plane addresses as soon as CAPL records them: the same set as the
+public records, without waiting for them to be published or to propagate. The CAPL DNS
+load-balancing E2E test resolves the endpoint through this configuration.
 
 ## Verify
 

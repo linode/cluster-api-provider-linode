@@ -21,10 +21,8 @@ spec:
       value: 'lkedevs.net'
     - name: dnsSubdomain
       value: (join('.', [($cluster), 'capl-e2e']))
-    # Name of the headless Service that mirrors the control plane endpoint.
-    # The subdomain has a dot, which a Service name cannot have, so CAPL turns it into '-'.
-    - name: inventoryService
-      value: (join('-', [($cluster), 'capl-e2e']))
+    - name: endpointHost
+      value: (join('.', [($dnsSubdomain), ($dnsRootDomain)]))
   template: true
   steps:
     - name: Check if CAPI provider resources exist
@@ -85,17 +83,18 @@ spec:
             kind: HelmReleaseProxy
     - name: Assert the control plane endpoint inventory exists
       try:
+        # The subdomain has a dot, which a Service name cannot have, so the Service name
+        # has a hash suffix: find it by the hostname it answers for.
         - assert:
             resource:
               apiVersion: v1
               kind: Service
               metadata:
-                name: ($inventoryService)
                 namespace: ($namespace)
                 labels:
                   app.kubernetes.io/managed-by: cluster-api-provider-linode
                 annotations:
-                  infrastructure.cluster.x-k8s.io/control-plane-endpoint-host: (join('.', [($dnsSubdomain), ($dnsRootDomain)]))
+                  infrastructure.cluster.x-k8s.io/control-plane-endpoint-host: ($endpointHost)
               spec:
                 clusterIP: None
         - assert:
@@ -103,10 +102,9 @@ spec:
               apiVersion: discovery.k8s.io/v1
               kind: EndpointSlice
               metadata:
-                name: (join('-', [($inventoryService), 'ipv4']))
                 namespace: ($namespace)
                 labels:
-                  kubernetes.io/service-name: ($inventoryService)
+                  app.kubernetes.io/managed-by: cluster-api-provider-linode
               addressType: IPv4
               (length(endpoints) > `0`): true
       catch:
@@ -116,6 +114,150 @@ spec:
         - describe:
             apiVersion: discovery.k8s.io/v1
             kind: EndpointSlice
+    - name: Resolve the control plane endpoint through CoreDNS
+      try:
+        # Serve the hostname from the inventory with the CoreDNS configuration documented
+        # in docs/src/topics/flavors/dns-local-resolution.md, using the CoreDNS image the
+        # management cluster already runs, and check it answers with a control plane address.
+        - script:
+            timeout: 5m
+            env:
+              - name: NAMESPACE
+                value: ($namespace)
+              - name: CLUSTER
+                value: ($cluster)
+              - name: ENDPOINT_HOST
+                value: ($endpointHost)
+              - name: ZONE
+                value: ($dnsRootDomain)
+            content: |
+              set -eu
+              svc=$(kubectl get service -n "$NAMESPACE" -l app.kubernetes.io/managed-by=cluster-api-provider-linode \
+                -o jsonpath="{range .items[?(@.metadata.annotations.infrastructure\.cluster\.x-k8s\.io/control-plane-endpoint-host==\"$ENDPOINT_HOST\")]}{.metadata.name}{end}")
+              [ -n "$svc" ] || { echo "no inventory Service for $ENDPOINT_HOST"; exit 1; }
+              image=$(kubectl get deployment coredns -n kube-system -o jsonpath='{.spec.template.spec.containers[0].image}')
+              kubectl apply -f - <<EOF
+              apiVersion: v1
+              kind: ServiceAccount
+              metadata:
+                name: capl-inventory-dns
+                namespace: $NAMESPACE
+              ---
+              apiVersion: rbac.authorization.k8s.io/v1
+              kind: ClusterRole
+              metadata:
+                name: capl-inventory-dns-$NAMESPACE
+              rules:
+                - apiGroups: [""]
+                  resources: [services, namespaces]
+                  verbs: [list, watch]
+                - apiGroups: [discovery.k8s.io]
+                  resources: [endpointslices]
+                  verbs: [list, watch]
+              ---
+              apiVersion: rbac.authorization.k8s.io/v1
+              kind: ClusterRoleBinding
+              metadata:
+                name: capl-inventory-dns-$NAMESPACE
+              roleRef:
+                apiGroup: rbac.authorization.k8s.io
+                kind: ClusterRole
+                name: capl-inventory-dns-$NAMESPACE
+              subjects:
+                - kind: ServiceAccount
+                  name: capl-inventory-dns
+                  namespace: $NAMESPACE
+              ---
+              apiVersion: v1
+              kind: ConfigMap
+              metadata:
+                name: capl-inventory-dns
+                namespace: $NAMESPACE
+              data:
+                Corefile: |
+                  .:1053 {
+                      errors
+                      rewrite name exact $ENDPOINT_HOST $svc.$NAMESPACE.$ZONE answer auto
+                      kubernetes cluster.local
+                      k8s_external $ZONE {
+                          headless
+                          fallthrough
+                      }
+                  }
+              ---
+              apiVersion: apps/v1
+              kind: Deployment
+              metadata:
+                name: capl-inventory-dns
+                namespace: $NAMESPACE
+              spec:
+                replicas: 1
+                selector:
+                  matchLabels:
+                    app: capl-inventory-dns
+                template:
+                  metadata:
+                    labels:
+                      app: capl-inventory-dns
+                  spec:
+                    serviceAccountName: capl-inventory-dns
+                    containers:
+                      - name: coredns
+                        image: $image
+                        imagePullPolicy: IfNotPresent
+                        args: [-conf, /etc/coredns/Corefile]
+                        ports:
+                          - containerPort: 1053
+                            protocol: TCP
+                        volumeMounts:
+                          - name: config
+                            mountPath: /etc/coredns
+                    volumes:
+                      - name: config
+                        configMap:
+                          name: capl-inventory-dns
+              EOF
+              kubectl rollout status deployment/capl-inventory-dns -n "$NAMESPACE" --timeout=120s
+
+              log=$(mktemp)
+              kubectl port-forward deployment/capl-inventory-dns -n "$NAMESPACE" :1053 >"$log" 2>&1 &
+              forward=$!
+              trap 'kill $forward 2>/dev/null || true; rm -f "$log"' EXIT
+              port=""
+              for _ in $(seq 1 30); do
+                port=$(sed -n 's/^Forwarding from 127.0.0.1:\([0-9]*\) .*/\1/p' "$log" | head -n 1)
+                [ -n "$port" ] && break
+                sleep 1
+              done
+              [ -n "$port" ] || { cat "$log"; echo "port-forward did not start"; exit 1; }
+
+              expected=$(kubectl get linodemachines -n "$NAMESPACE" -l "cluster.x-k8s.io/cluster-name=$CLUSTER" \
+                -o jsonpath='{range .items[*].status.addresses[?(@.type=="ExternalIP")]}{.address}{"\n"}{end}' | grep -v ':' | sort)
+              answer=""
+              for _ in $(seq 1 24); do
+                answer=$(python3 dns-query.py 127.0.0.1 "$port" "$ENDPOINT_HOST" 2>/dev/null | sort) || answer=""
+                [ -n "$answer" ] && break
+                sleep 5
+              done
+              echo "control plane addresses: $(echo $expected)"
+              echo "$ENDPOINT_HOST resolves to: $(echo $answer)"
+              [ -n "$answer" ] || { echo "no answer for $ENDPOINT_HOST"; exit 1; }
+              for ip in $answer; do
+                echo "$expected" | grep -qxF "$ip" || { echo "$ip is not a control plane address"; exit 1; }
+              done
+            check:
+              ($error == null): true
+      catch:
+        - podLogs:
+            namespace: ($namespace)
+            selector: app=capl-inventory-dns
+      cleanup:
+        - script:
+            env:
+              - name: NAMESPACE
+                value: ($namespace)
+            content: |
+              kubectl delete clusterrolebinding,clusterrole "capl-inventory-dns-$NAMESPACE" --ignore-not-found
     - name: Assert DNS records exist in the Linode API
       bindings:
         - name: expectedDnsRecordCount
