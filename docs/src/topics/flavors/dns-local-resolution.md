@@ -28,16 +28,19 @@ carries the full endpoint hostname in the
 `infrastructure.cluster.x-k8s.io/control-plane-endpoint-host` annotation.
 
 The `Service` is named after the DNS subdomain, so `dnsSubDomainOverride` and
-`dnsUniqueIdentifier` apply. A Service name must be a single DNS label, so a subdomain such as
-`admin.capl-e2e` becomes `admin-capl-e2e`: dots and other invalid characters become `-`, a
-name that does not start with a letter gets a `capl-` prefix, and a name longer than 63
-characters is shortened and given a hash suffix. When the subdomain changes, CAPL deletes the
-`Service` it created under the old name.
+`dnsUniqueIdentifier` apply. When the subdomain is already a valid Service name (a single
+lowercase DNS label of at most 63 characters that starts with a letter), it is used as is. Any other
+subdomain is mapped to one: dots and other invalid characters become `-`, a `capl-` prefix is
+added when it does not start with a letter, and a hash of the full endpoint hostname is
+appended, shortening the name to fit. For example, `admin.capl-e2e` becomes
+`admin-capl-e2e-<hash>`. The hash keeps it apart from a cluster whose subdomain is
+`admin-capl-e2e`. When the subdomain changes, or the cluster stops using DNS load balancing,
+CAPL deletes the `Service` it created.
 
-The name does not include the root domain, so two `LinodeClusters` in the same namespace need
-different subdomains even when their root domains differ. CAPL refuses to modify a `Service` or
-`EndpointSlice` of the same name that it does not own, and reports an error on the
-`LinodeCluster` reconcile instead.
+A valid single-label subdomain does not include the root domain, so two `LinodeClusters` in
+the same namespace need different subdomains even when their root domains differ. CAPL refuses
+to modify a `Service` or `EndpointSlice` of the same name that it does not own, and reports an
+error on the `LinodeCluster` reconcile instead.
 
 ### Which addresses are published
 

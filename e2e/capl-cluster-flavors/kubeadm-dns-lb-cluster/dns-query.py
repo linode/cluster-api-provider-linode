@@ -15,6 +15,8 @@ with socket.create_connection((host, port), timeout=5) as conn:
             break
         data += chunk
 msg = data[2:]
+if len(msg) < 12:
+    sys.exit("short DNS reply (%d bytes)" % len(msg))
 _, flags, qdcount, ancount, _, _ = struct.unpack(">HHHHHH", msg[:12])
 if flags & 0xF:
     sys.exit("rcode %d" % (flags & 0xF))

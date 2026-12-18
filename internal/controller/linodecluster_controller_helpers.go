@@ -80,6 +80,10 @@ func addMachineToLB(ctx context.Context, clusterScope *scope.ClusterScope) error
 // never prevents the in-cluster inventory from being created or updated.
 func reconcileEndpointInventory(ctx context.Context, logger logr.Logger, clusterScope *scope.ClusterScope) (ctrl.Result, error) {
 	if clusterScope.LinodeCluster.Spec.Network.LoadBalancerType != lbTypeDNS {
+		if err := services.DeleteDNSHeadlessServices(ctx, clusterScope); err != nil {
+			logger.Error(err, "Failed to delete control plane endpoint inventory")
+			return ctrl.Result{}, err
+		}
 		return ctrl.Result{}, nil
 	}
 	if err := services.EnsureDNSHeadlessService(ctx, clusterScope); err != nil {

@@ -422,8 +422,29 @@ func TestEnsureDNSHeadlessService_CopiesWatchFilterLabel(t *testing.T) {
 	assert.Equal(t, "shard-a", v4.Labels[clusterv1.WatchLabel])
 }
 
-// The manager only caches labelled Services, so an unlabelled Service of the same name is
-// invisible to the reconciler until the create is refused.
+func TestDeleteDNSHeadlessServices(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	foreign := &corev1.Service{ObjectMeta: metav1.ObjectMeta{
+		Name:      "foreign",
+		Namespace: headlessTestNamespace,
+		Labels:    map[string]string{EndpointInventoryLabel: EndpointInventoryLabelValue},
+	}}
+	env := newHeadlessTestEnv(t, foreign)
+	env.add(newControlPlaneMachine("m1", 0, true, externalIP("192.0.2.10")))
+	require.NoError(t, EnsureDNSHeadlessService(ctx, env.scope))
+
+	// The cluster switches away from DNS load balancing.
+	env.scope.LinodeCluster.Spec.Network.LoadBalancerType = "NodeBalancer"
+	require.NoError(t, DeleteDNSHeadlessServices(ctx, env.scope))
+
+	err := env.client.Get(ctx, types.NamespacedName{Name: "test-cluster", Namespace: headlessTestNamespace}, &corev1.Service{})
+	assert.True(t, apierrors.IsNotFound(err), "expected the inventory Service to be deleted, got %v", err)
+	require.NoError(t, env.client.Get(ctx, types.NamespacedName{Name: "foreign", Namespace: headlessTestNamespace}, &corev1.Service{}))
+}
+
+// The manager only caches labelled Services and EndpointSlices, so an unlabelled object of
+// the same name is invisible to the reconciler until the create is refused.
 func TestEnsureDNSHeadlessService_ReportsUncachedNameCollision(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -431,15 +452,28 @@ func TestEnsureDNSHeadlessService_ReportsUncachedNameCollision(t *testing.T) {
 	env.add(newControlPlaneMachine("m1", 0, true, externalIP("192.0.2.10")))
 	withWatch, ok := env.client.(client.WithWatch)
 	require.True(t, ok)
-	env.scope.Client = interceptor.NewClient(withWatch, interceptor.Funcs{
-		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
-			if _, ok := obj.(*corev1.Service); ok {
-				return apierrors.NewAlreadyExists(corev1.Resource("services"), obj.GetName())
-			}
-			return c.Create(ctx, obj, opts...)
-		},
-	})
+	collideOn := func(kind string) interceptor.Funcs {
+		return interceptor.Funcs{
+			Create: func(ctx context.Context, inner client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+				switch obj.(type) {
+				case *corev1.Service:
+					if kind == "service" {
+						return apierrors.NewAlreadyExists(corev1.Resource("services"), obj.GetName())
+					}
+				case *discoveryv1.EndpointSlice:
+					if kind == "endpointslice" {
+						return apierrors.NewAlreadyExists(discoveryv1.Resource("endpointslices"), obj.GetName())
+					}
+				}
+				return inner.Create(ctx, obj, opts...)
+			},
+		}
+	}
 
+	env.scope.Client = interceptor.NewClient(withWatch, collideOn("service"))
+	require.ErrorIs(t, EnsureDNSHeadlessService(ctx, env.scope), errNotOwned)
+
+	env.scope.Client = interceptor.NewClient(withWatch, collideOn("endpointslice"))
 	require.ErrorIs(t, EnsureDNSHeadlessService(ctx, env.scope), errNotOwned)
 }
 

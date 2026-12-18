@@ -260,6 +260,13 @@ func ensureHeadlessService(ctx context.Context, cscope *scope.ClusterScope, name
 	return svc, nil
 }
 
+// DeleteDNSHeadlessServices deletes every headless Service this LinodeCluster controls,
+// for a cluster that no longer uses DNS load balancing. loadBalancerType can change after
+// creation, and an inventory left behind would keep answering for the old hostname.
+func DeleteDNSHeadlessServices(ctx context.Context, cscope *scope.ClusterScope) error {
+	return deleteStaleHeadlessServices(ctx, cscope, "")
+}
+
 // deleteStaleHeadlessServices deletes the headless Services this LinodeCluster controls
 // under any name other than the current one. Their EndpointSlices are owned by them and
 // are garbage collected.
