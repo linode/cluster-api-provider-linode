@@ -374,9 +374,11 @@ func TestEnsureDNSHeadlessService_MultiLabelSubDomain(t *testing.T) {
 	require.NoError(t, EnsureDNSHeadlessService(ctx, env.scope))
 
 	svc := &corev1.Service{}
-	require.NoError(t, env.client.Get(ctx, types.NamespacedName{Name: "admin-capl-e2e", Namespace: headlessTestNamespace}, svc))
+	name := HeadlessServiceName(env.scope.LinodeCluster)
+	assert.Regexp(t, `^admin-capl-e2e-[0-9a-f]{8}$`, name)
+	require.NoError(t, env.client.Get(ctx, types.NamespacedName{Name: name, Namespace: headlessTestNamespace}, svc))
 	assert.Equal(t, "admin.capl-e2e.example.com", svc.Annotations[ControlPlaneEndpointHostAnnotation])
-	assert.Equal(t, []string{"192.0.2.10"}, env.sliceAddresses("admin-capl-e2e-ipv4"))
+	assert.Equal(t, []string{"192.0.2.10"}, env.sliceAddresses(name+"-ipv4"))
 }
 
 func TestEnsureDNSHeadlessService_DeletesStaleServiceAfterRename(t *testing.T) {
@@ -461,40 +463,53 @@ func TestEnsureDNSHeadlessService_OrdersSameSecondMachinesByName(t *testing.T) {
 
 func TestHeadlessServiceName(t *testing.T) {
 	t.Parallel()
+	cluster := func(subDomain, rootDomain string) *infrav1alpha2.LinodeCluster {
+		return &infrav1alpha2.LinodeCluster{
+			ObjectMeta: metav1.ObjectMeta{Name: "unused"},
+			Spec: infrav1alpha2.LinodeClusterSpec{Network: infrav1alpha2.NetworkSpec{
+				DNSRootDomain:        rootDomain,
+				DNSSubDomainOverride: subDomain,
+			}},
+		}
+	}
 	longLabel := strings.Repeat("a", 70)
 	tests := []struct {
 		name      string
 		subDomain string
-		want      string
+		// pattern is matched against the whole name.
+		pattern string
 	}{
-		{name: "valid label is kept", subDomain: "test-cluster", want: "test-cluster"},
-		{name: "dots become dashes", subDomain: "admin.capl-e2e", want: "admin-capl-e2e"},
-		{name: "upper case and underscores", subDomain: "Admin_API.Example", want: "admin-api-example"},
-		{name: "leading digit gets a prefix", subDomain: "1st.cluster", want: "capl-1st-cluster"},
-		{name: "too long is shortened with a hash", subDomain: longLabel + ".x"},
+		{name: "valid label is kept", subDomain: "test-cluster", pattern: `test-cluster`},
+		{name: "dots become dashes", subDomain: "admin.capl-e2e", pattern: `admin-capl-e2e-[0-9a-f]{8}`},
+		{name: "upper case and underscores", subDomain: "Admin_API.Example", pattern: `admin-api-example-[0-9a-f]{8}`},
+		{name: "leading digit gets a prefix", subDomain: "1st.cluster", pattern: `capl-1st-cluster-[0-9a-f]{8}`},
+		{name: "too long is shortened", subDomain: longLabel + ".x", pattern: `a{54}-[0-9a-f]{8}`},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			lc := &infrav1alpha2.LinodeCluster{
-				ObjectMeta: metav1.ObjectMeta{Name: "unused"},
-				Spec: infrav1alpha2.LinodeClusterSpec{Network: infrav1alpha2.NetworkSpec{
-					DNSRootDomain:        "example.com",
-					DNSSubDomainOverride: tc.subDomain,
-				}},
-			}
-			got := HeadlessServiceName(lc)
+			got := HeadlessServiceName(cluster(tc.subDomain, "example.com"))
 			assert.Empty(t, validation.IsDNS1035Label(got), "invalid service name %q", got)
-			if tc.want != "" {
-				assert.Equal(t, tc.want, got)
-				return
-			}
-			assert.Len(t, got, validation.DNS1035LabelMaxLength)
-			assert.NotEqual(t, got, HeadlessServiceName(&infrav1alpha2.LinodeCluster{Spec: infrav1alpha2.LinodeClusterSpec{Network: infrav1alpha2.NetworkSpec{
-				DNSSubDomainOverride: longLabel + ".y",
-			}}}), "different hostnames must not share a name")
+			assert.Regexp(t, "^"+tc.pattern+"$", got)
 		})
 	}
+
+	t.Run("distinct hostnames get distinct names", func(t *testing.T) {
+		t.Parallel()
+		names := map[string]string{}
+		for _, lc := range []*infrav1alpha2.LinodeCluster{
+			cluster("admin.capl-e2e", "example.com"),
+			cluster("admin-capl-e2e", "example.com"),
+			cluster("admin.capl-e2e", "example.net"),
+			cluster(longLabel+".x", "example.com"),
+			cluster(longLabel+".y", "example.com"),
+		} {
+			name := HeadlessServiceName(lc)
+			fqdn := BuildFQDN(lc)
+			assert.NotContains(t, names, name, "%s and %s share the Service name %s", names[name], fqdn, name)
+			names[name] = fqdn
+		}
+	})
 }
 
 func TestNormalizeIPs(t *testing.T) {

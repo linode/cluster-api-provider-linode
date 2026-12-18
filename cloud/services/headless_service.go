@@ -16,6 +16,7 @@ import (
 	discoveryv1 "k8s.io/api/discovery/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/apimachinery/pkg/util/validation"
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -174,11 +175,13 @@ func EnsureDNSHeadlessService(ctx context.Context, cscope *scope.ClusterScope) e
 // HeadlessServiceName returns the name of the headless Service that mirrors the control
 // plane endpoint of a DNS load-balanced LinodeCluster.
 //
-// It is the DNS subdomain when that is a valid Service name. A Service name must be a
-// single DNS label, so otherwise dots and other invalid characters become '-', a leading
-// non-letter gets a "capl-" prefix and, when that is still too long, the name is shortened
-// and given a hash suffix. The full hostname is always recorded in the
-// ControlPlaneEndpointHostAnnotation of the Service.
+// It is the DNS subdomain when that is already a valid Service name. A Service name must
+// be a single DNS label, so any other subdomain is mapped to one: invalid characters such
+// as dots become '-', a leading non-letter gets a "capl-" prefix, and a hash of the full
+// endpoint hostname is appended, shortening the name to fit when needed. The hash keeps
+// distinct hostnames apart when they map to the same characters, such as
+// "admin.capl-e2e" and the valid label "admin-capl-e2e". The full hostname is always
+// recorded in the ControlPlaneEndpointHostAnnotation of the Service.
 func HeadlessServiceName(lc *v1alpha2.LinodeCluster) string {
 	subDomain := getSubDomain(lc)
 	if len(validation.IsDNS1035Label(subDomain)) == 0 {
@@ -199,15 +202,13 @@ func HeadlessServiceName(lc *v1alpha2.LinodeCluster) string {
 	if name == "" || name[0] < 'a' || name[0] > 'z' {
 		name = "capl-" + name
 	}
-	name = strings.TrimRight(name, "-")
-	if len(name) <= validation.DNS1035LabelMaxLength {
-		return name
-	}
 
-	sum := sha256.Sum256([]byte(subDomain))
+	sum := sha256.Sum256([]byte(strings.ToLower(BuildFQDN(lc))))
 	suffix := hex.EncodeToString(sum[:])[:headlessServiceNameHashLength]
-	name = strings.TrimRight(name[:validation.DNS1035LabelMaxLength-len(suffix)-1], "-")
-	return name + "-" + suffix
+	if maxLen := validation.DNS1035LabelMaxLength - len(suffix) - 1; len(name) > maxLen {
+		name = name[:maxLen]
+	}
+	return strings.TrimRight(name, "-") + "-" + suffix
 }
 
 // errNotOwned is returned when an object with the inventory's name exists but is not
@@ -240,6 +241,9 @@ func ensureHeadlessService(ctx context.Context, cscope *scope.ClusterScope, name
 			Name:     headlessServicePortName,
 			Port:     port,
 			Protocol: corev1.ProtocolTCP,
+			// Set what the API server would default, so an unchanged Service is not updated
+			// on every reconcile.
+			TargetPort: intstr.FromInt32(port),
 		}}
 
 		return controllerutil.SetControllerReference(cscope.LinodeCluster, svc, cscope.Client.Scheme())

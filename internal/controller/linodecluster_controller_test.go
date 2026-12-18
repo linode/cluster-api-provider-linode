@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"time"
 
@@ -1260,8 +1261,33 @@ var _ = Describe("cluster-dns-endpoint-inventory", Ordered, Label("cluster", "cl
 					Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: namespace, Name: serviceName + "-ipv6"}, v6)).To(Succeed())
 					Expect(v6.Endpoints).To(HaveLen(1))
 					Expect(v6.Endpoints[0].Addresses).To(Equal([]string{publicIPv6}))
+
+					By("checking a second reconcile sends no update for the unchanged inventory")
+					counting := &updateCountingClient{Client: k8sClient}
+					cScope.Client = counting
+					_, err = reconciler.reconcile(ctx, cScope, logr.Logger{})
+					cScope.Client = k8sClient
+					Expect(err).NotTo(HaveOccurred())
+					Expect(counting.updated).To(BeEmpty())
 				}),
 			),
 		),
 	)
 })
+
+// updateCountingClient records the objects updated or patched through it.
+type updateCountingClient struct {
+	client.Client
+
+	updated []string
+}
+
+func (c *updateCountingClient) Update(ctx context.Context, obj client.Object, opts ...client.UpdateOption) error {
+	c.updated = append(c.updated, fmt.Sprintf("%T %s", obj, obj.GetName()))
+	return c.Client.Update(ctx, obj, opts...)
+}
+
+func (c *updateCountingClient) Patch(ctx context.Context, obj client.Object, objPatch client.Patch, opts ...client.PatchOption) error {
+	c.updated = append(c.updated, fmt.Sprintf("%T %s", obj, obj.GetName()))
+	return c.Client.Patch(ctx, obj, objPatch, opts...)
+}
