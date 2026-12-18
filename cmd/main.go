@@ -30,12 +30,17 @@ import (
 
 	"go.opentelemetry.io/otel/sdk/resource"
 	semconv "go.opentelemetry.io/otel/semconv/v1.25.0"
+	corev1 "k8s.io/api/core/v1"
+	discoveryv1 "k8s.io/api/discovery/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	kcpv1beta2 "sigs.k8s.io/cluster-api/api/controlplane/kubeadm/v1beta2"
 	capi "sigs.k8s.io/cluster-api/api/core/v1beta2"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	crcontroller "sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
@@ -45,6 +50,7 @@ import (
 
 	infrastructurev1alpha2 "github.com/linode/cluster-api-provider-linode/api/v1alpha2"
 	"github.com/linode/cluster-api-provider-linode/cloud/scope"
+	"github.com/linode/cluster-api-provider-linode/cloud/services"
 	"github.com/linode/cluster-api-provider-linode/internal/controller"
 	webhookinfrastructurev1alpha2 "github.com/linode/cluster-api-provider-linode/internal/webhook/v1alpha2"
 	"github.com/linode/cluster-api-provider-linode/observability/tracing"
@@ -231,6 +237,7 @@ func setupManager(ctx context.Context, flags flagVars, linodeConfig, dnsConfig s
 		HealthProbeBindAddress: flags.probeAddr,
 		LeaderElection:         flags.enableLeaderElection,
 		LeaderElectionID:       "3cfd31c3.cluster.x-k8s.io",
+		Cache:                  managerCacheOptions(),
 	})
 	if err != nil {
 		setupLog.Error(err, "unable to create manager")
@@ -470,5 +477,18 @@ func setupObservability(ctx context.Context) func() {
 		}
 
 		wg.Wait()
+	}
+}
+
+// managerCacheOptions limits the Services and EndpointSlices the manager caches to the
+// control plane endpoint inventory CAPL creates. CAPL reads no other Services or
+// EndpointSlices, and a management cluster can hold many of them.
+func managerCacheOptions() cache.Options {
+	inventory := labels.SelectorFromSet(labels.Set{services.EndpointInventoryLabel: services.EndpointInventoryLabelValue})
+	return cache.Options{
+		ByObject: map[client.Object]cache.ByObject{
+			&corev1.Service{}:            {Label: inventory},
+			&discoveryv1.EndpointSlice{}: {Label: inventory},
+		},
 	}
 }

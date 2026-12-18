@@ -14,14 +14,17 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 	corev1 "k8s.io/api/core/v1"
+	discoveryv1 "k8s.io/api/discovery/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	infrav1alpha2 "github.com/linode/cluster-api-provider-linode/api/v1alpha2"
 	"github.com/linode/cluster-api-provider-linode/cloud/scope"
+	"github.com/linode/cluster-api-provider-linode/cloud/services"
 	"github.com/linode/cluster-api-provider-linode/mock"
 	"github.com/linode/cluster-api-provider-linode/util"
 )
@@ -811,6 +814,69 @@ func TestLinodeMachineToLinodeCluster(t *testing.T) {
 			if len(testcase.expectedRequests) > 0 {
 				assert.Equal(t, testcase.expectedRequests, result)
 			}
+		})
+	}
+}
+
+func TestEndpointSliceToLinodeCluster(t *testing.T) {
+	t.Parallel()
+
+	const namespace = "default"
+	inventoryLabels := func(serviceName string) map[string]string {
+		return map[string]string{
+			services.EndpointInventoryLabel: services.EndpointInventoryLabelValue,
+			discoveryv1.LabelServiceName:    serviceName,
+		}
+	}
+	controlledService := func(name, ownerAPIVersion, ownerKind string) *corev1.Service {
+		return &corev1.Service{ObjectMeta: metav1.ObjectMeta{
+			Name:      name,
+			Namespace: namespace,
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: ownerAPIVersion,
+				Kind:       ownerKind,
+				Name:       "test-cluster",
+				Controller: new(true),
+			}},
+		}}
+	}
+
+	tests := []struct {
+		name     string
+		services []client.Object
+		slice    *discoveryv1.EndpointSlice
+		want     []ctrl.Request
+	}{
+		{
+			name:     "inventory slice maps to the LinodeCluster controlling its Service",
+			services: []client.Object{controlledService("api", infrav1alpha2.GroupVersion.String(), "LinodeCluster")},
+			slice:    &discoveryv1.EndpointSlice{ObjectMeta: metav1.ObjectMeta{Name: "api-ipv4", Namespace: namespace, Labels: inventoryLabels("api")}},
+			want:     []ctrl.Request{{NamespacedName: types.NamespacedName{Namespace: namespace, Name: "test-cluster"}}},
+		},
+		{
+			name:     "slice without the inventory label is ignored",
+			services: []client.Object{controlledService("api", infrav1alpha2.GroupVersion.String(), "LinodeCluster")},
+			slice: &discoveryv1.EndpointSlice{ObjectMeta: metav1.ObjectMeta{Name: "api-ipv4", Namespace: namespace, Labels: map[string]string{
+				discoveryv1.LabelServiceName: "api",
+			}}},
+		},
+		{
+			name:  "slice whose Service is gone is ignored",
+			slice: &discoveryv1.EndpointSlice{ObjectMeta: metav1.ObjectMeta{Name: "api-ipv4", Namespace: namespace, Labels: inventoryLabels("api")}},
+		},
+		{
+			name:     "slice whose Service another kind controls is ignored",
+			services: []client.Object{controlledService("api", "example.com/v1", "Other")},
+			slice:    &discoveryv1.EndpointSlice{ObjectMeta: metav1.ObjectMeta{Name: "api-ipv4", Namespace: namespace, Labels: inventoryLabels("api")}},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			fakeClient := fake.NewClientBuilder().WithObjects(tc.services...).Build()
+			mapFunc := endpointSliceToLinodeCluster(fakeClient, testr.New(t))
+			assert.Equal(t, tc.want, mapFunc(t.Context(), tc.slice))
 		})
 	}
 }

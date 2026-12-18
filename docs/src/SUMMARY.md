@@ -16,6 +16,7 @@
       - [Cluster Autoscaler](./topics/flavors/cluster-autoscaler.md)
       - [ClusterClass kubeadm](./topics/flavors/clusterclass-kubeadm.md)
       - [DNS based apiserver Load Balancing](./topics/flavors/dns-loadbalancing.md)
+      - [Local control plane resolution](./topics/flavors/dns-local-resolution.md)
       - [Default (kubeadm)](./topics/flavors/default.md)
       - [Dual-stack](./topics/flavors/dual-stack.md)
       - [Etcd Backup](./topics/flavors/etcd-backup-restore.md)
