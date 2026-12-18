@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -20,6 +21,7 @@ import (
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	infrav1alpha2 "github.com/linode/cluster-api-provider-linode/api/v1alpha2"
 	"github.com/linode/cluster-api-provider-linode/cloud/scope"
@@ -209,7 +211,7 @@ func TestEnsureDNSHeadlessService_CreatesServiceAndSlices(t *testing.T) {
 	assert.Nil(t, svc.Spec.Selector)
 	require.Len(t, svc.Spec.Ports, 1)
 	assert.Equal(t, int32(DefaultApiserverLBPort), svc.Spec.Ports[0].Port)
-	assert.Equal(t, headlessServiceManagedByValue, svc.Labels[headlessServiceManagedByLabel])
+	assert.Equal(t, EndpointInventoryLabelValue, svc.Labels[EndpointInventoryLabel])
 	require.Len(t, svc.OwnerReferences, 1)
 	assert.Equal(t, "test-cluster", svc.OwnerReferences[0].Name)
 
@@ -375,6 +377,86 @@ func TestEnsureDNSHeadlessService_MultiLabelSubDomain(t *testing.T) {
 	require.NoError(t, env.client.Get(ctx, types.NamespacedName{Name: "admin-capl-e2e", Namespace: headlessTestNamespace}, svc))
 	assert.Equal(t, "admin.capl-e2e.example.com", svc.Annotations[ControlPlaneEndpointHostAnnotation])
 	assert.Equal(t, []string{"192.0.2.10"}, env.sliceAddresses("admin-capl-e2e-ipv4"))
+}
+
+func TestEnsureDNSHeadlessService_DeletesStaleServiceAfterRename(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	// A labelled Service this LinodeCluster does not control must be left alone.
+	foreign := &corev1.Service{ObjectMeta: metav1.ObjectMeta{
+		Name:      "foreign",
+		Namespace: headlessTestNamespace,
+		Labels:    map[string]string{EndpointInventoryLabel: EndpointInventoryLabelValue},
+	}}
+	env := newHeadlessTestEnv(t, foreign)
+	env.add(newControlPlaneMachine("m1", 0, true, externalIP("192.0.2.10")))
+
+	require.NoError(t, EnsureDNSHeadlessService(ctx, env.scope))
+	require.NoError(t, env.client.Get(ctx, types.NamespacedName{Name: "test-cluster", Namespace: headlessTestNamespace}, &corev1.Service{}))
+
+	env.scope.LinodeCluster.Spec.Network.DNSSubDomainOverride = "renamed"
+	require.NoError(t, EnsureDNSHeadlessService(ctx, env.scope))
+
+	err := env.client.Get(ctx, types.NamespacedName{Name: "test-cluster", Namespace: headlessTestNamespace}, &corev1.Service{})
+	assert.True(t, apierrors.IsNotFound(err), "expected the old Service to be deleted, got %v", err)
+	require.NoError(t, env.client.Get(ctx, types.NamespacedName{Name: "renamed", Namespace: headlessTestNamespace}, &corev1.Service{}))
+	require.NoError(t, env.client.Get(ctx, types.NamespacedName{Name: "foreign", Namespace: headlessTestNamespace}, &corev1.Service{}))
+}
+
+func TestEnsureDNSHeadlessService_CopiesWatchFilterLabel(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	env := newHeadlessTestEnv(t)
+	env.add(newControlPlaneMachine("m1", 0, true, externalIP("192.0.2.10")))
+	env.scope.LinodeCluster.Labels = map[string]string{clusterv1.WatchLabel: "shard-a"}
+
+	require.NoError(t, EnsureDNSHeadlessService(ctx, env.scope))
+
+	svc := &corev1.Service{}
+	require.NoError(t, env.client.Get(ctx, types.NamespacedName{Name: "test-cluster", Namespace: headlessTestNamespace}, svc))
+	assert.Equal(t, "shard-a", svc.Labels[clusterv1.WatchLabel])
+	v4 := &discoveryv1.EndpointSlice{}
+	require.NoError(t, env.client.Get(ctx, types.NamespacedName{Name: "test-cluster-ipv4", Namespace: headlessTestNamespace}, v4))
+	assert.Equal(t, "shard-a", v4.Labels[clusterv1.WatchLabel])
+}
+
+// The manager only caches labelled Services, so an unlabelled Service of the same name is
+// invisible to the reconciler until the create is refused.
+func TestEnsureDNSHeadlessService_ReportsUncachedNameCollision(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	env := newHeadlessTestEnv(t)
+	env.add(newControlPlaneMachine("m1", 0, true, externalIP("192.0.2.10")))
+	withWatch, ok := env.client.(client.WithWatch)
+	require.True(t, ok)
+	env.scope.Client = interceptor.NewClient(withWatch, interceptor.Funcs{
+		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			if _, ok := obj.(*corev1.Service); ok {
+				return apierrors.NewAlreadyExists(corev1.Resource("services"), obj.GetName())
+			}
+			return c.Create(ctx, obj, opts...)
+		},
+	})
+
+	require.ErrorIs(t, EnsureDNSHeadlessService(ctx, env.scope), errNotOwned)
+}
+
+// Machines created in the same second are ordered by name, so the machine published before
+// it is ready does not change between reconciles.
+func TestEnsureDNSHeadlessService_OrdersSameSecondMachinesByName(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	env := newHeadlessTestEnv(t)
+	env.add(
+		newControlPlaneMachine("cp-b", 0, false, externalIP("192.0.2.11")),
+		newControlPlaneMachine("cp-a", 0, false, externalIP("192.0.2.10")),
+	)
+
+	for range 3 {
+		require.ErrorIs(t, EnsureDNSHeadlessService(ctx, env.scope), util.ErrReconcileAgain)
+		assert.Equal(t, []string{"192.0.2.10"}, env.sliceAddresses("test-cluster-ipv4"))
+		slices.Reverse(env.scope.LinodeMachines.Items)
+	}
 }
 
 func TestHeadlessServiceName(t *testing.T) {

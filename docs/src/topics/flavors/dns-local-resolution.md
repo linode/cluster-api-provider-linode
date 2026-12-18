@@ -31,8 +31,13 @@ The `Service` is named after the DNS subdomain, so `dnsSubDomainOverride` and
 `dnsUniqueIdentifier` apply. A Service name must be a single DNS label, so a subdomain such as
 `admin.capl-e2e` becomes `admin-capl-e2e`: dots and other invalid characters become `-`, a
 name that does not start with a letter gets a `capl-` prefix, and a name longer than 63
-characters is shortened and given a hash suffix. CAPL refuses to modify a `Service` or
-`EndpointSlice` of the same name that it does not own.
+characters is shortened and given a hash suffix. When the subdomain changes, CAPL deletes the
+`Service` it created under the old name.
+
+The name does not include the root domain, so two `LinodeClusters` in the same namespace need
+different subdomains even when their root domains differ. CAPL refuses to modify a `Service` or
+`EndpointSlice` of the same name that it does not own, and reports an error on the
+`LinodeCluster` reconcile instead.
 
 ### Which addresses are published
 
@@ -41,14 +46,17 @@ The inventory holds the same addresses as the public A/AAAA records:
 - Only `ExternalIP` machine addresses: the public IPv4 address, and the public IPv6 address
   (the VPC IPv6 address when the VPC has public IPv6). VPC and private addresses are left out,
   because a management cluster outside the workload VPC cannot route to them.
-- The oldest control plane machine is published as soon as it has an address. Every
+- The oldest control plane machine (by creation time, then name) is published as soon as it
+  has an address. Every
   readiness signal that comes from the workload cluster (KubeadmControlPlane machine
   conditions, Node readiness) needs a client to reach the apiserver through this hostname
   first, so waiting for one would deadlock bootstrap.
 - Every other control plane machine is published only once its readiness checks pass: the
   KubeadmControlPlane apiserver, controller-manager, scheduler and etcd conditions, or the
   Machine `Ready` condition when the Machine is not owned by a KubeadmControlPlane. A
-  replacement node is not handed out before its apiserver is serving.
+  replacement node is not handed out before its apiserver is serving. If the oldest machine
+  is being deleted, no machine is exempt: the next one is published once it is ready, or once
+  the deleted machine's `LinodeMachine` is gone.
 - A machine is removed as soon as its `Machine` or `LinodeMachine` starts deleting, which is
   before CAPI drains it, so clients stop picking it during a rollout.
 

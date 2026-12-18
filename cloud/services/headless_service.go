@@ -17,6 +17,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
+	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
@@ -27,10 +28,12 @@ import (
 )
 
 const (
-	// headlessServiceManagedByLabel marks the Service/EndpointSlices created to mirror
-	// the DNS-based control plane endpoint inside the management cluster.
-	headlessServiceManagedByLabel = "app.kubernetes.io/managed-by"
-	headlessServiceManagedByValue = "cluster-api-provider-linode"
+	// EndpointInventoryLabel and EndpointInventoryLabelValue mark the Service and
+	// EndpointSlices created to mirror the DNS-based control plane endpoint inside the
+	// management cluster. The manager only caches Services and EndpointSlices with this
+	// label, so every object CAPL reads back must carry it.
+	EndpointInventoryLabel      = "app.kubernetes.io/managed-by"
+	EndpointInventoryLabelValue = "cluster-api-provider-linode"
 
 	// endpointSliceManagedByValue is the endpointslice.kubernetes.io/managed-by value. It must
 	// not be the built-in EndpointSlice controller's value, or kube-controller-manager would
@@ -77,9 +80,7 @@ func GetControlPlaneBackends(ctx context.Context, cscope *scope.ClusterScope) (C
 	subDomain := getSubDomain(cscope.LinodeCluster)
 
 	machines := slices.Clone(cscope.LinodeMachines.Items)
-	sort.SliceStable(machines, func(i, j int) bool {
-		return machines[i].CreationTimestamp.Before(&machines[j].CreationTimestamp)
-	})
+	sortLinodeMachinesByAge(machines)
 
 	firstMachine := true
 	var errs []error
@@ -151,6 +152,12 @@ func EnsureDNSHeadlessService(ctx context.Context, cscope *scope.ClusterScope) e
 		return fmt.Errorf("ensure headless service: %w", err)
 	}
 
+	// The DNS subdomain fields can change, which renames the Service. A Service left
+	// under the old name would keep answering for a hostname this cluster no longer uses.
+	if err := deleteStaleHeadlessServices(ctx, cscope, name); err != nil {
+		return fmt.Errorf("delete stale headless services: %w", err)
+	}
+
 	if err := ensureEndpointSlice(ctx, cscope, svc, discoveryv1.AddressTypeIPv4, backends.IPv4, port); err != nil {
 		return fmt.Errorf("ensure IPv4 endpointslice: %w", err)
 	}
@@ -219,10 +226,7 @@ func ensureHeadlessService(ctx context.Context, cscope *scope.ClusterScope, name
 		if svc.ResourceVersion != "" && !metav1.IsControlledBy(svc, cscope.LinodeCluster) {
 			return fmt.Errorf("service %s/%s: %w", namespace, name, errNotOwned)
 		}
-		if svc.Labels == nil {
-			svc.Labels = map[string]string{}
-		}
-		svc.Labels[headlessServiceManagedByLabel] = headlessServiceManagedByValue
+		setInventoryLabels(cscope, svc)
 		if svc.Annotations == nil {
 			svc.Annotations = map[string]string{}
 		}
@@ -240,11 +244,53 @@ func ensureHeadlessService(ctx context.Context, cscope *scope.ClusterScope, name
 
 		return controllerutil.SetControllerReference(cscope.LinodeCluster, svc, cscope.Client.Scheme())
 	})
+	if apierrors.IsAlreadyExists(err) {
+		// The cache only holds labelled objects, so an unlabelled Service of the same name
+		// looks absent until the create is refused.
+		return nil, fmt.Errorf("service %s/%s: %w", namespace, name, errNotOwned)
+	}
 	if err != nil {
 		return nil, err
 	}
 
 	return svc, nil
+}
+
+// deleteStaleHeadlessServices deletes the headless Services this LinodeCluster controls
+// under any name other than the current one. Their EndpointSlices are owned by them and
+// are garbage collected.
+func deleteStaleHeadlessServices(ctx context.Context, cscope *scope.ClusterScope, currentName string) error {
+	services := &corev1.ServiceList{}
+	if err := cscope.Client.List(ctx, services,
+		client.InNamespace(cscope.LinodeCluster.Namespace),
+		client.MatchingLabels{EndpointInventoryLabel: EndpointInventoryLabelValue},
+	); err != nil {
+		return err
+	}
+	for i := range services.Items {
+		svc := &services.Items[i]
+		if svc.Name == currentName || !metav1.IsControlledBy(svc, cscope.LinodeCluster) {
+			continue
+		}
+		if err := cscope.Client.Delete(ctx, svc, client.Preconditions{UID: &svc.UID}); err != nil && !apierrors.IsNotFound(err) {
+			return err
+		}
+	}
+	return nil
+}
+
+// setInventoryLabels sets the labels every inventory object carries.
+func setInventoryLabels(cscope *scope.ClusterScope, obj metav1.Object) {
+	labels := obj.GetLabels()
+	if labels == nil {
+		labels = map[string]string{}
+	}
+	labels[EndpointInventoryLabel] = EndpointInventoryLabelValue
+	// Keep the objects visible to a LinodeCluster controller that runs with a watch filter.
+	if value, ok := cscope.LinodeCluster.Labels[clusterv1.WatchLabel]; ok {
+		labels[clusterv1.WatchLabel] = value
+	}
+	obj.SetLabels(labels)
 }
 
 func endpointSliceName(serviceName string, addressType discoveryv1.AddressType) string {
@@ -293,13 +339,10 @@ func ensureEndpointSlice(ctx context.Context, cscope *scope.ClusterScope, svc *c
 		if slice.ResourceVersion != "" && !metav1.IsControlledBy(slice, svc) {
 			return fmt.Errorf("endpointslice %s/%s: %w", slice.Namespace, slice.Name, errNotOwned)
 		}
-		if slice.Labels == nil {
-			slice.Labels = map[string]string{}
-		}
+		setInventoryLabels(cscope, slice)
 		// Required so the kubernetes/k8s_external plugin associates the slice with the Service.
 		slice.Labels[discoveryv1.LabelServiceName] = svc.Name
 		slice.Labels[discoveryv1.LabelManagedBy] = endpointSliceManagedByValue
-		slice.Labels[headlessServiceManagedByLabel] = headlessServiceManagedByValue
 
 		slice.AddressType = addressType
 		slice.Endpoints = endpoints
@@ -311,6 +354,9 @@ func ensureEndpointSlice(ctx context.Context, cscope *scope.ClusterScope, svc *c
 
 		return controllerutil.SetControllerReference(svc, slice, cscope.Client.Scheme())
 	})
+	if apierrors.IsAlreadyExists(err) {
+		return fmt.Errorf("endpointslice %s/%s: %w", slice.Namespace, slice.Name, errNotOwned)
+	}
 	return err
 }
 

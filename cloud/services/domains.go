@@ -433,10 +433,8 @@ func (d *DNSEntries) getDNSEntriesToEnsure(ctx context.Context, cscope *scope.Cl
 
 	subDomain := getSubDomain(cscope.LinodeCluster)
 
-	// sort the slice of linodemachines by CreationTimestamp in ascending order (oldest first).
-	sort.SliceStable(cscope.LinodeMachines.Items, func(i, j int) bool {
-		return cscope.LinodeMachines.Items[i].CreationTimestamp.Before(&cscope.LinodeMachines.Items[j].CreationTimestamp)
-	})
+	// sort the slice of linodemachines oldest first.
+	sortLinodeMachinesByAge(cscope.LinodeMachines.Items)
 
 	firstMachine := true
 	var encounteredErrors []error
@@ -455,6 +453,18 @@ func (d *DNSEntries) getDNSEntriesToEnsure(ctx context.Context, cscope *scope.Cl
 	d.options = append(d.options, DNSOptions{subDomain, cscope.LinodeCluster.Name, linodego.RecordTypeTXT, dnsTTLSec})
 
 	return d.options, pending, errors.Join(encounteredErrors...)
+}
+
+// sortLinodeMachinesByAge sorts machines oldest first. CreationTimestamp has one-second
+// resolution, so machines created in the same second are ordered by name: the oldest
+// machine, which is published before it is ready, must not change between reconciles.
+func sortLinodeMachinesByAge(machines []v1alpha2.LinodeMachine) {
+	sort.SliceStable(machines, func(i, j int) bool {
+		if !machines[i].CreationTimestamp.Equal(&machines[j].CreationTimestamp) {
+			return machines[i].CreationTimestamp.Before(&machines[j].CreationTimestamp)
+		}
+		return machines[i].Name < machines[j].Name
+	})
 }
 
 // GetDomainID gets the domains linode id
