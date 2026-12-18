@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -13,72 +14,195 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	kcpv1beta2 "sigs.k8s.io/cluster-api/api/controlplane/kubeadm/v1beta2"
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	infrav1alpha2 "github.com/linode/cluster-api-provider-linode/api/v1alpha2"
 	"github.com/linode/cluster-api-provider-linode/cloud/scope"
+	"github.com/linode/cluster-api-provider-linode/util"
 )
+
+const headlessTestNamespace = "default"
+
+var headlessTestEpoch = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 
 func headlessTestScheme(t *testing.T) *runtime.Scheme {
 	t.Helper()
 	scheme := runtime.NewScheme()
 	require.NoError(t, clientgoscheme.AddToScheme(scheme))
 	require.NoError(t, infrav1alpha2.AddToScheme(scheme))
+	require.NoError(t, clusterv1.AddToScheme(scheme))
+	require.NoError(t, kcpv1beta2.AddToScheme(scheme))
 	return scheme
 }
 
-func readyControlPlaneMachine(name string, ips ...string) infrav1alpha2.LinodeMachine {
-	addrs := make([]clusterv1.MachineAddress, 0, len(ips))
-	for _, ip := range ips {
-		addrs = append(addrs, clusterv1.MachineAddress{Type: clusterv1.MachineExternalIP, Address: ip})
+// controlPlaneMachine is a LinodeMachine and the CAPI Machine that owns it.
+type controlPlaneMachine struct {
+	linodeMachine *infrav1alpha2.LinodeMachine
+	machine       *clusterv1.Machine
+}
+
+// newControlPlaneMachine builds a control plane machine created ageIndex minutes after the
+// test epoch. ready sets the CAPI Machine Ready condition, which is the readiness check
+// for control plane machines that are not owned by a KubeadmControlPlane.
+func newControlPlaneMachine(name string, ageIndex int, ready bool, addrs ...clusterv1.MachineAddress) controlPlaneMachine {
+	created := metav1.NewTime(headlessTestEpoch.Add(time.Duration(ageIndex) * time.Minute))
+	readyStatus := metav1.ConditionFalse
+	if ready {
+		readyStatus = metav1.ConditionTrue
 	}
-	return infrav1alpha2.LinodeMachine{
-		ObjectMeta: metav1.ObjectMeta{Name: name},
+	machine := &clusterv1.Machine{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:              name,
+			Namespace:         headlessTestNamespace,
+			CreationTimestamp: created,
+		},
+		Status: clusterv1.MachineStatus{
+			Conditions: []metav1.Condition{{
+				Type:               clusterv1.ReadyCondition,
+				Status:             readyStatus,
+				Reason:             "Test",
+				LastTransitionTime: created,
+			}},
+		},
+	}
+	linodeMachine := &infrav1alpha2.LinodeMachine{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:              name,
+			Namespace:         headlessTestNamespace,
+			CreationTimestamp: created,
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: clusterv1.GroupVersion.String(),
+				Kind:       "Machine",
+				Name:       name,
+			}},
+		},
 		Status: infrav1alpha2.LinodeMachineStatus{
 			Ready:     true,
 			Addresses: addrs,
 		},
 	}
+	return controlPlaneMachine{linodeMachine: linodeMachine, machine: machine}
 }
 
-func dnsClusterScope(fakeClient client.Client, machines ...infrav1alpha2.LinodeMachine) *scope.ClusterScope {
-	return &scope.ClusterScope{
-		Client: fakeClient,
-		LinodeCluster: &infrav1alpha2.LinodeCluster{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      "test-cluster",
-				Namespace: "default",
-				UID:       "test-uid",
-			},
-			Spec: infrav1alpha2.LinodeClusterSpec{
-				Network: infrav1alpha2.NetworkSpec{
-					LoadBalancerType: "dns",
-					DNSRootDomain:    "example.com",
+func externalIP(ip string) clusterv1.MachineAddress {
+	return clusterv1.MachineAddress{Type: clusterv1.MachineExternalIP, Address: ip}
+}
+
+func internalIP(ip string) clusterv1.MachineAddress {
+	return clusterv1.MachineAddress{Type: clusterv1.MachineInternalIP, Address: ip}
+}
+
+type headlessTestEnv struct {
+	t      *testing.T
+	client client.Client
+	scope  *scope.ClusterScope
+}
+
+func newHeadlessTestEnv(t *testing.T, objs ...client.Object) *headlessTestEnv {
+	t.Helper()
+	fakeClient := fake.NewClientBuilder().WithScheme(headlessTestScheme(t)).WithObjects(objs...).Build()
+	return &headlessTestEnv{
+		t:      t,
+		client: fakeClient,
+		scope: &scope.ClusterScope{
+			Client: fakeClient,
+			LinodeCluster: &infrav1alpha2.LinodeCluster{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "test-cluster",
+					Namespace: headlessTestNamespace,
+					UID:       "test-uid",
+				},
+				Spec: infrav1alpha2.LinodeClusterSpec{
+					Network: infrav1alpha2.NetworkSpec{
+						LoadBalancerType: "dns",
+						DNSRootDomain:    "example.com",
+					},
 				},
 			},
 		},
-		LinodeMachines: infrav1alpha2.LinodeMachineList{Items: machines},
 	}
+}
+
+// add stores the machines in the fake API server and in the cluster scope, the way the
+// LinodeCluster reconciler lists them.
+func (e *headlessTestEnv) add(machines ...controlPlaneMachine) {
+	e.t.Helper()
+	ctx := context.Background()
+	for _, m := range machines {
+		require.NoError(e.t, e.client.Create(ctx, m.machine))
+		require.NoError(e.t, e.client.Create(ctx, m.linodeMachine))
+	}
+	e.relist()
+}
+
+func (e *headlessTestEnv) relist() {
+	e.t.Helper()
+	list := infrav1alpha2.LinodeMachineList{}
+	require.NoError(e.t, e.client.List(context.Background(), &list, client.InNamespace(headlessTestNamespace)))
+	e.scope.LinodeMachines = list
+}
+
+func (e *headlessTestEnv) setMachineReady(name string, ready bool) {
+	e.t.Helper()
+	ctx := context.Background()
+	machine := &clusterv1.Machine{}
+	require.NoError(e.t, e.client.Get(ctx, types.NamespacedName{Name: name, Namespace: headlessTestNamespace}, machine))
+	status := metav1.ConditionFalse
+	if ready {
+		status = metav1.ConditionTrue
+	}
+	machine.Status.Conditions[0].Status = status
+	require.NoError(e.t, e.client.Update(ctx, machine))
+}
+
+// startDeletingMachine marks the CAPI Machine as being deleted. CAPI drains the node while
+// the Machine has a deletion timestamp, so this is also the draining state.
+func (e *headlessTestEnv) startDeletingMachine(name string) {
+	e.t.Helper()
+	ctx := context.Background()
+	machine := &clusterv1.Machine{}
+	require.NoError(e.t, e.client.Get(ctx, types.NamespacedName{Name: name, Namespace: headlessTestNamespace}, machine))
+	machine.Finalizers = append(machine.Finalizers, "test.example.com/hold")
+	require.NoError(e.t, e.client.Update(ctx, machine))
+	require.NoError(e.t, e.client.Delete(ctx, machine))
+}
+
+func (e *headlessTestEnv) deleteLinodeMachine(name string) {
+	e.t.Helper()
+	ctx := context.Background()
+	require.NoError(e.t, e.client.Delete(ctx, &infrav1alpha2.LinodeMachine{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: headlessTestNamespace}}))
+	e.relist()
+}
+
+// sliceAddresses returns the addresses in the EndpointSlice, or nil when it does not exist.
+func (e *headlessTestEnv) sliceAddresses(name string) []string {
+	e.t.Helper()
+	slice := &discoveryv1.EndpointSlice{}
+	err := e.client.Get(context.Background(), types.NamespacedName{Name: name, Namespace: headlessTestNamespace}, slice)
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	require.NoError(e.t, err)
+	return flattenSliceAddresses(slice)
 }
 
 func TestEnsureDNSHeadlessService_CreatesServiceAndSlices(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	scheme := headlessTestScheme(t)
-	fakeClient := fake.NewClientBuilder().WithScheme(scheme).Build()
-
-	cscope := dnsClusterScope(fakeClient,
-		readyControlPlaneMachine("m1", "192.0.2.10", "2001:db8::1"),
-		readyControlPlaneMachine("m2", "192.0.2.11"),
+	env := newHeadlessTestEnv(t)
+	env.add(
+		newControlPlaneMachine("m1", 0, true, externalIP("192.0.2.10"), externalIP("2001:db8::1")),
+		newControlPlaneMachine("m2", 1, true, externalIP("192.0.2.11")),
 	)
 
-	require.NoError(t, EnsureDNSHeadlessService(ctx, cscope))
+	require.NoError(t, EnsureDNSHeadlessService(ctx, env.scope))
 
 	// Headless Service exists and is configured correctly.
 	svc := &corev1.Service{}
-	require.NoError(t, fakeClient.Get(ctx, types.NamespacedName{Name: "test-cluster", Namespace: "default"}, svc))
+	require.NoError(t, env.client.Get(ctx, types.NamespacedName{Name: "test-cluster", Namespace: headlessTestNamespace}, svc))
 	assert.Equal(t, corev1.ClusterIPNone, svc.Spec.ClusterIP)
 	assert.Nil(t, svc.Spec.Selector)
 	require.Len(t, svc.Spec.Ports, 1)
@@ -89,78 +213,164 @@ func TestEnsureDNSHeadlessService_CreatesServiceAndSlices(t *testing.T) {
 
 	// IPv4 EndpointSlice has both IPv4 addresses.
 	v4 := &discoveryv1.EndpointSlice{}
-	require.NoError(t, fakeClient.Get(ctx, types.NamespacedName{Name: "test-cluster-ipv4", Namespace: "default"}, v4))
+	require.NoError(t, env.client.Get(ctx, types.NamespacedName{Name: "test-cluster-ipv4", Namespace: headlessTestNamespace}, v4))
 	assert.Equal(t, discoveryv1.AddressTypeIPv4, v4.AddressType)
 	assert.Equal(t, "test-cluster", v4.Labels[discoveryv1.LabelServiceName])
-	assert.ElementsMatch(t, []string{"192.0.2.10", "192.0.2.11"}, flattenSliceAddresses(v4))
+	assert.Equal(t, endpointSliceManagedByValue, v4.Labels[discoveryv1.LabelManagedBy])
+	assert.Equal(t, []string{"192.0.2.10", "192.0.2.11"}, flattenSliceAddresses(v4))
 	require.Len(t, v4.OwnerReferences, 1)
 	assert.Equal(t, "test-cluster", v4.OwnerReferences[0].Name)
 
 	// IPv6 EndpointSlice has the single IPv6 address.
-	v6 := &discoveryv1.EndpointSlice{}
-	require.NoError(t, fakeClient.Get(ctx, types.NamespacedName{Name: "test-cluster-ipv6", Namespace: "default"}, v6))
-	assert.Equal(t, discoveryv1.AddressTypeIPv6, v6.AddressType)
-	assert.ElementsMatch(t, []string{"2001:db8::1"}, flattenSliceAddresses(v6))
+	assert.Equal(t, []string{"2001:db8::1"}, env.sliceAddresses("test-cluster-ipv6"))
 }
 
 func TestEnsureDNSHeadlessService_UsesSubDomainOverride(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	scheme := headlessTestScheme(t)
-	fakeClient := fake.NewClientBuilder().WithScheme(scheme).Build()
+	env := newHeadlessTestEnv(t)
+	env.add(newControlPlaneMachine("m1", 0, true, externalIP("192.0.2.10")))
+	env.scope.LinodeCluster.Spec.Network.DNSSubDomainOverride = "custom-host"
 
-	cscope := dnsClusterScope(fakeClient, readyControlPlaneMachine("m1", "192.0.2.10"))
-	cscope.LinodeCluster.Spec.Network.DNSSubDomainOverride = "custom-host"
-
-	require.NoError(t, EnsureDNSHeadlessService(ctx, cscope))
+	require.NoError(t, EnsureDNSHeadlessService(ctx, env.scope))
 
 	svc := &corev1.Service{}
-	require.NoError(t, fakeClient.Get(ctx, types.NamespacedName{Name: "custom-host", Namespace: "default"}, svc))
+	require.NoError(t, env.client.Get(ctx, types.NamespacedName{Name: "custom-host", Namespace: headlessTestNamespace}, svc))
 
 	v4 := &discoveryv1.EndpointSlice{}
-	require.NoError(t, fakeClient.Get(ctx, types.NamespacedName{Name: "custom-host-ipv4", Namespace: "default"}, v4))
+	require.NoError(t, env.client.Get(ctx, types.NamespacedName{Name: "custom-host-ipv4", Namespace: headlessTestNamespace}, v4))
 	assert.Equal(t, "custom-host", v4.Labels[discoveryv1.LabelServiceName])
 }
 
-func TestEnsureDNSHeadlessService_PrunesStaleIPv6Slice(t *testing.T) {
+// The first control plane machine must be published before any API-based readiness check
+// passes: those checks, and clients such as Flux, reach the apiserver through this
+// hostname, so waiting for them would be a cycle.
+func TestEnsureDNSHeadlessService_PublishesFirstMachineBeforeItIsReady(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	scheme := headlessTestScheme(t)
-	fakeClient := fake.NewClientBuilder().WithScheme(scheme).Build()
+	env := newHeadlessTestEnv(t)
+	first := newControlPlaneMachine("m1", 0, false, externalIP("192.0.2.10"))
+	first.linodeMachine.Status.Ready = false
+	env.add(first)
 
-	// First pass: a machine with an IPv6 address creates an IPv6 slice.
-	cscope := dnsClusterScope(fakeClient, readyControlPlaneMachine("m1", "192.0.2.10", "2001:db8::1"))
-	require.NoError(t, EnsureDNSHeadlessService(ctx, cscope))
-	require.NoError(t, fakeClient.Get(ctx, types.NamespacedName{Name: "test-cluster-ipv6", Namespace: "default"}, &discoveryv1.EndpointSlice{}))
-
-	// Second pass: IPv6 address is gone, the stale slice should be removed.
-	cscope.LinodeMachines.Items = []infrav1alpha2.LinodeMachine{readyControlPlaneMachine("m1", "192.0.2.10")}
-	require.NoError(t, EnsureDNSHeadlessService(ctx, cscope))
-
-	err := fakeClient.Get(ctx, types.NamespacedName{Name: "test-cluster-ipv6", Namespace: "default"}, &discoveryv1.EndpointSlice{})
-	assert.True(t, apierrors.IsNotFound(err), "expected IPv6 slice to be deleted, got %v", err)
-
-	// IPv4 slice is updated in place and still present.
-	v4 := &discoveryv1.EndpointSlice{}
-	require.NoError(t, fakeClient.Get(ctx, types.NamespacedName{Name: "test-cluster-ipv4", Namespace: "default"}, v4))
-	assert.ElementsMatch(t, []string{"192.0.2.10"}, flattenSliceAddresses(v4))
+	require.NoError(t, EnsureDNSHeadlessService(ctx, env.scope))
+	assert.Equal(t, []string{"192.0.2.10"}, env.sliceAddresses("test-cluster-ipv4"))
 }
 
-func TestEnsureDNSHeadlessService_SkipsNotReadyMachines(t *testing.T) {
+// Only ExternalIP addresses are published: they match the public records, and VPC or
+// private addresses are not routable from a management cluster outside the VPC.
+func TestEnsureDNSHeadlessService_PublishesOnlyExternalAddresses(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	scheme := headlessTestScheme(t)
-	fakeClient := fake.NewClientBuilder().WithScheme(scheme).Build()
+	env := newHeadlessTestEnv(t)
+	env.add(newControlPlaneMachine("m1", 0, true,
+		externalIP("192.0.2.10"),
+		internalIP("10.0.0.2"),
+		internalIP("192.168.128.10"),
+		internalIP("fd00::2"),
+	))
 
-	notReady := readyControlPlaneMachine("m2", "192.0.2.11")
-	notReady.Status.Ready = false
+	require.NoError(t, EnsureDNSHeadlessService(ctx, env.scope))
+	assert.Equal(t, []string{"192.0.2.10"}, env.sliceAddresses("test-cluster-ipv4"))
+	assert.Nil(t, env.sliceAddresses("test-cluster-ipv6"))
+}
 
-	cscope := dnsClusterScope(fakeClient, readyControlPlaneMachine("m1", "192.0.2.10"), notReady)
-	require.NoError(t, EnsureDNSHeadlessService(ctx, cscope))
+func TestEnsureDNSHeadlessService_NodeReplacement(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	env := newHeadlessTestEnv(t)
 
-	v4 := &discoveryv1.EndpointSlice{}
-	require.NoError(t, fakeClient.Get(ctx, types.NamespacedName{Name: "test-cluster-ipv4", Namespace: "default"}, v4))
-	assert.ElementsMatch(t, []string{"192.0.2.10"}, flattenSliceAddresses(v4))
+	// A single control plane node serves the endpoint.
+	env.add(newControlPlaneMachine("old", 0, true, externalIP("192.0.2.10"), externalIP("2001:db8::10")))
+	require.NoError(t, EnsureDNSHeadlessService(ctx, env.scope))
+	assert.Equal(t, []string{"192.0.2.10"}, env.sliceAddresses("test-cluster-ipv4"))
+	assert.Equal(t, []string{"2001:db8::10"}, env.sliceAddresses("test-cluster-ipv6"))
+
+	// The replacement is still provisioning: it has no addresses yet. This must not stop
+	// the inventory from being reconciled.
+	env.add(newControlPlaneMachine("new", 1, false))
+	require.ErrorIs(t, EnsureDNSHeadlessService(ctx, env.scope), util.ErrReconcileAgain)
+	assert.Equal(t, []string{"192.0.2.10"}, env.sliceAddresses("test-cluster-ipv4"))
+
+	// The replacement has addresses but has not passed its readiness checks, so it is not
+	// handed out yet and the reconcile asks to be retried.
+	newMachine := &infrav1alpha2.LinodeMachine{}
+	require.NoError(t, env.client.Get(ctx, types.NamespacedName{Name: "new", Namespace: headlessTestNamespace}, newMachine))
+	newMachine.Status.Addresses = []clusterv1.MachineAddress{externalIP("192.0.2.20")}
+	require.NoError(t, env.client.Update(ctx, newMachine))
+	env.relist()
+	err := EnsureDNSHeadlessService(ctx, env.scope)
+	require.ErrorIs(t, err, util.ErrReconcileAgain)
+	assert.Equal(t, []string{"192.0.2.10"}, env.sliceAddresses("test-cluster-ipv4"))
+
+	// Once ready, both nodes serve the endpoint.
+	env.setMachineReady("new", true)
+	require.NoError(t, EnsureDNSHeadlessService(ctx, env.scope))
+	assert.Equal(t, []string{"192.0.2.10", "192.0.2.20"}, env.sliceAddresses("test-cluster-ipv4"))
+
+	// The old Machine starts deleting (and draining): it is removed at once, while its
+	// LinodeMachine and Linode still exist. The IPv6 slice only had the old node and goes.
+	env.startDeletingMachine("old")
+	require.NoError(t, EnsureDNSHeadlessService(ctx, env.scope))
+	assert.Equal(t, []string{"192.0.2.20"}, env.sliceAddresses("test-cluster-ipv4"))
+	assert.Nil(t, env.sliceAddresses("test-cluster-ipv6"))
+
+	// After the old LinodeMachine is gone, the replacement stays the only backend.
+	env.deleteLinodeMachine("old")
+	require.NoError(t, EnsureDNSHeadlessService(ctx, env.scope))
+	assert.Equal(t, []string{"192.0.2.20"}, env.sliceAddresses("test-cluster-ipv4"))
+}
+
+func TestEnsureDNSHeadlessService_SkipsDeletingLinodeMachine(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	deleting := newControlPlaneMachine("m1", 0, true, externalIP("192.0.2.10"))
+	deleting.linodeMachine.Finalizers = []string{infrav1alpha2.MachineFinalizer}
+	deleting.linodeMachine.DeletionTimestamp = &metav1.Time{Time: headlessTestEpoch}
+	kept := newControlPlaneMachine("m2", 1, true, externalIP("192.0.2.11"))
+
+	env := newHeadlessTestEnv(t, deleting.machine, deleting.linodeMachine)
+	env.add(kept)
+
+	require.NoError(t, EnsureDNSHeadlessService(ctx, env.scope))
+	assert.Equal(t, []string{"192.0.2.11"}, env.sliceAddresses("test-cluster-ipv4"))
+}
+
+func TestEnsureDNSHeadlessService_RefusesToTakeOverService(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	existing := &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{Name: "test-cluster", Namespace: headlessTestNamespace},
+		Spec: corev1.ServiceSpec{
+			Type:      corev1.ServiceTypeClusterIP,
+			ClusterIP: "10.96.0.10",
+			Ports:     []corev1.ServicePort{{Port: 80}},
+		},
+	}
+	env := newHeadlessTestEnv(t, existing)
+	env.add(newControlPlaneMachine("m1", 0, true, externalIP("192.0.2.10")))
+
+	err := EnsureDNSHeadlessService(ctx, env.scope)
+	require.ErrorIs(t, err, errNotOwned)
+
+	svc := &corev1.Service{}
+	require.NoError(t, env.client.Get(ctx, types.NamespacedName{Name: "test-cluster", Namespace: headlessTestNamespace}, svc))
+	assert.Equal(t, "10.96.0.10", svc.Spec.ClusterIP)
+	assert.Empty(t, svc.OwnerReferences)
+	assert.Nil(t, env.sliceAddresses("test-cluster-ipv4"))
+}
+
+func TestNormalizeIPs(t *testing.T) {
+	t.Parallel()
+	assert.Nil(t, normalizeIPs(nil))
+	assert.Equal(t,
+		[]string{"192.0.2.1", "192.0.2.10"},
+		normalizeIPs([]string{"192.0.2.10", "192.0.2.1", "192.0.2.1", "not-an-ip"}),
+	)
+	assert.Equal(t,
+		[]string{"2001:db8::1", "2001:db8::2"},
+		normalizeIPs([]string{"2001:db8:0:0::2", "2001:db8::1"}),
+	)
 }
 
 func flattenSliceAddresses(slice *discoveryv1.EndpointSlice) []string {

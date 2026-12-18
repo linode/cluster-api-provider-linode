@@ -209,9 +209,26 @@ func (r *LinodeClusterReconciler) reconcile(
 		Reason: "LoadBalancerReady", // We have to set the reason to not fail object patching
 	})
 
+	// The in-cluster endpoint inventory is reconciled first and on its own: neither a
+	// machine that is still waiting for addresses nor a public DNS provider failure below
+	// may hold back adding a ready backend or removing a deleted one.
+	inventoryRes, inventoryErr := reconcileEndpointInventory(ctx, logger, clusterScope)
+
+	lbRes, lbErr := r.reconcileLoadBalancerBackends(ctx, logger, clusterScope)
+	if inventoryErr != nil {
+		return ctrl.Result{}, inventoryErr
+	}
+	if lbErr != nil {
+		return lbRes, lbErr
+	}
+
+	return lowestNonZeroResult(inventoryRes, lbRes), nil
+}
+
+func (r *LinodeClusterReconciler) reconcileLoadBalancerBackends(ctx context.Context, logger logr.Logger, clusterScope *scope.ClusterScope) (ctrl.Result, error) {
 	for _, eachMachine := range clusterScope.LinodeMachines.Items {
 		if len(eachMachine.Status.Addresses) == 0 {
-			return res, nil
+			return ctrl.Result{}, nil
 		}
 	}
 
@@ -224,7 +241,21 @@ func (r *LinodeClusterReconciler) reconcile(
 		return retryIfTransient(err, logger)
 	}
 
-	return res, nil
+	return ctrl.Result{}, nil
+}
+
+// lowestNonZeroResult returns the result that requeues soonest.
+func lowestNonZeroResult(first, second ctrl.Result) ctrl.Result {
+	switch {
+	case first.IsZero():
+		return second
+	case second.IsZero():
+		return first
+	case first.RequeueAfter <= second.RequeueAfter:
+		return first
+	default:
+		return second
+	}
 }
 
 func (r *LinodeClusterReconciler) performPreflightChecks(ctx context.Context, logger logr.Logger, clusterScope *scope.ClusterScope) (ctrl.Result, error) {

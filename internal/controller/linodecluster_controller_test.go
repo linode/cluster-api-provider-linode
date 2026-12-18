@@ -19,12 +19,14 @@ package controller
 import (
 	"context"
 	"errors"
+	"net/http"
 	"time"
 
 	"github.com/go-logr/logr"
 	"github.com/linode/linodego/v3"
 	"go.uber.org/mock/gomock"
 	corev1 "k8s.io/api/core/v1"
+	discoveryv1 "k8s.io/api/discovery/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/scheme"
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
@@ -1116,6 +1118,148 @@ var _ = Describe("cluster-with-direct-vpcid", Ordered, Label("cluster", "direct-
 					condition := linodeCluster.GetCondition(ConditionPreflightLinodeVPCReady)
 					Expect(condition).NotTo(BeNil())
 					Expect(condition.Message).To(ContainSubstring("VPC not found"))
+				}),
+			),
+		),
+	)
+})
+
+var _ = Describe("cluster-dns-endpoint-inventory", Ordered, Label("cluster", "cluster-dns-endpoint-inventory"), func() {
+	const (
+		namespace   = "dns-endpoint-inventory"
+		clusterName = "inventory"
+		machineName = "inventory-control-plane-0"
+		serviceName = "inventory-abc123"
+		publicIPv4  = "192.0.2.10"
+		publicIPv6  = "2001:db8::10"
+		vpcIPv4     = "10.0.0.2"
+	)
+
+	linodeCluster := infrav1alpha2.LinodeCluster{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      clusterName,
+			Namespace: namespace,
+		},
+		Spec: infrav1alpha2.LinodeClusterSpec{
+			Region: "us-ord",
+			ControlPlaneEndpoint: clusterv1.APIEndpoint{
+				Host: serviceName + ".lkedevs.net",
+				Port: 6443,
+			},
+			Network: infrav1alpha2.NetworkSpec{
+				LoadBalancerType:    "dns",
+				DNSRootDomain:       "lkedevs.net",
+				DNSUniqueIdentifier: "abc123",
+			},
+		},
+	}
+
+	ctlrSuite := NewControllerSuite(GinkgoT(), mock.MockLinodeClient{})
+	reconciler := LinodeClusterReconciler{}
+	cScope := &scope.ClusterScope{}
+	clusterKey := client.ObjectKeyFromObject(&linodeCluster)
+
+	BeforeAll(func(ctx SpecContext) {
+		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespace}})).To(Succeed())
+		Expect(k8sClient.Create(ctx, &linodeCluster)).To(Succeed())
+
+		machine := &clusterv1.Machine{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      machineName,
+				Namespace: namespace,
+				Labels: map[string]string{
+					clusterv1.ClusterNameLabel:         clusterName,
+					clusterv1.MachineControlPlaneLabel: "",
+				},
+			},
+			Spec: clusterv1.MachineSpec{
+				ClusterName: clusterName,
+				Bootstrap: clusterv1.Bootstrap{
+					DataSecretName: new("inventory-bootstrap"),
+				},
+				InfrastructureRef: clusterv1.ContractVersionedObjectReference{
+					Kind:     "LinodeMachine",
+					Name:     machineName,
+					APIGroup: infrav1alpha2.GroupVersion.Group,
+				},
+			},
+		}
+		Expect(k8sClient.Create(ctx, machine)).To(Succeed())
+
+		linodeMachine := &infrav1alpha2.LinodeMachine{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      machineName,
+				Namespace: namespace,
+				Labels: map[string]string{
+					clusterv1.ClusterNameLabel:         clusterName,
+					clusterv1.MachineControlPlaneLabel: "",
+				},
+			},
+			Spec: infrav1alpha2.LinodeMachineSpec{
+				Region: "us-ord",
+				Type:   "g6-standard-2",
+			},
+		}
+		Expect(controllerutil.SetControllerReference(machine, linodeMachine, scheme.Scheme)).To(Succeed())
+		Expect(k8sClient.Create(ctx, linodeMachine)).To(Succeed())
+
+		// The first control plane machine has its addresses but no API-based readiness
+		// signal yet: nothing can reach its apiserver until the hostname resolves.
+		linodeMachine.Status.Addresses = []clusterv1.MachineAddress{
+			{Type: clusterv1.MachineExternalIP, Address: publicIPv4},
+			{Type: clusterv1.MachineInternalIP, Address: vpcIPv4},
+			{Type: clusterv1.MachineExternalIP, Address: publicIPv6},
+		}
+		Expect(k8sClient.Status().Update(ctx, linodeMachine)).To(Succeed())
+	})
+
+	ctlrSuite.BeforeEach(func(ctx context.Context, mck Mock) {
+		reconciler.Recorder = mck.Recorder()
+
+		Expect(k8sClient.Get(ctx, clusterKey, &linodeCluster)).To(Succeed())
+		cScope.Client = k8sClient
+		cScope.LinodeCluster = &linodeCluster
+
+		patchHelper, err := patch.NewHelper(&linodeCluster, k8sClient)
+		Expect(err).NotTo(HaveOccurred())
+		cScope.PatchHelper = patchHelper
+	})
+
+	ctlrSuite.Run(
+		OneOf(
+			Path(
+				Call("public DNS publication fails", func(ctx context.Context, mck Mock) {
+					cScope.LinodeClient = mck.LinodeClient
+					cScope.LinodeDomainsClient = mck.LinodeClient
+					mck.LinodeClient.EXPECT().ListDomains(gomock.Any(), gomock.Any()).
+						Return(nil, &linodego.Error{Code: http.StatusServiceUnavailable, Message: "dns provider unavailable"}).
+						AnyTimes()
+				}),
+				Result("endpoint inventory is still reconciled", func(ctx context.Context, mck Mock) {
+					reconciler.Client = k8sClient
+					res, err := reconciler.reconcile(ctx, cScope, logr.Logger{})
+					Expect(err).NotTo(HaveOccurred())
+					By("requeueing to retry public DNS publication")
+					Expect(res.RequeueAfter).To(BeNumerically(">", 0))
+
+					By("checking the headless Service")
+					svc := &corev1.Service{}
+					Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: namespace, Name: serviceName}, svc)).To(Succeed())
+					Expect(svc.Spec.ClusterIP).To(Equal(corev1.ClusterIPNone))
+					Expect(svc.Spec.Ports).To(HaveLen(1))
+					Expect(svc.Spec.Ports[0].Port).To(Equal(int32(6443)))
+
+					By("checking the EndpointSlices hold the routable addresses of the first machine")
+					v4 := &discoveryv1.EndpointSlice{}
+					Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: namespace, Name: serviceName + "-ipv4"}, v4)).To(Succeed())
+					Expect(v4.Labels).To(HaveKeyWithValue(discoveryv1.LabelServiceName, serviceName))
+					Expect(v4.Endpoints).To(HaveLen(1))
+					Expect(v4.Endpoints[0].Addresses).To(Equal([]string{publicIPv4}))
+
+					v6 := &discoveryv1.EndpointSlice{}
+					Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: namespace, Name: serviceName + "-ipv6"}, v6)).To(Succeed())
+					Expect(v6.Endpoints).To(HaveLen(1))
+					Expect(v6.Endpoints[0].Addresses).To(Equal([]string{publicIPv6}))
 				}),
 			),
 		),

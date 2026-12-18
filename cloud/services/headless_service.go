@@ -2,16 +2,23 @@ package services
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/netip"
+	"slices"
+	"sort"
 
+	"github.com/linode/linodego/v3"
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	"github.com/linode/cluster-api-provider-linode/cloud/scope"
 	"github.com/linode/cluster-api-provider-linode/util"
+	rutil "github.com/linode/cluster-api-provider-linode/util/reconciler"
 )
 
 const (
@@ -19,25 +26,113 @@ const (
 	// the DNS-based control plane endpoint inside the management cluster.
 	headlessServiceManagedByLabel = "app.kubernetes.io/managed-by"
 	headlessServiceManagedByValue = "cluster-api-provider-linode"
+
+	// endpointSliceManagedByValue is the endpointslice.kubernetes.io/managed-by value. It must
+	// not be the built-in EndpointSlice controller's value, or kube-controller-manager would
+	// garbage collect the slices because the Service has no selector.
+	endpointSliceManagedByValue = "cluster-api-provider-linode.infrastructure.cluster.x-k8s.io"
+
+	headlessServicePortName = "apiserver"
 )
 
-// EnsureDNSHeadlessService mirrors the control plane node IPs of a DNS load-balanced
+// ControlPlaneBackends are the addresses the control plane endpoint hostname resolves to.
+type ControlPlaneBackends struct {
+	IPv4 []string
+	IPv6 []string
+	// Pending is true when at least one control plane machine was left out because it
+	// has not passed its readiness checks yet.
+	Pending bool
+}
+
+// GetControlPlaneBackends selects the control plane addresses that the DNS endpoint
+// hostname should resolve to. It applies the same selection as public DNS publication,
+// so the in-cluster answer matches the public answer once it propagates:
+//
+//   - only ExternalIP addresses are used: they are the addresses public DNS publishes and
+//     the only ones reachable from a management cluster outside the workload VPC;
+//   - a LinodeMachine or Machine that is being deleted is left out, so draining and
+//     deleted control plane nodes stop receiving new connections at once;
+//   - the oldest remaining control plane machine is published as soon as it has an
+//     address, because every API-based readiness signal (KCP machine conditions, Node
+//     readiness) needs a client to reach the apiserver through this hostname first;
+//   - any other machine is published only after its CAPI readiness checks pass, so a
+//     replacement node is not handed out before its apiserver is serving.
+//
+// It does not call any DNS provider.
+func GetControlPlaneBackends(ctx context.Context, cscope *scope.ClusterScope) (ControlPlaneBackends, error) {
+	var backends ControlPlaneBackends
+
+	dnsTTLSec := rutil.DefaultDNSTTLSec
+	subDomain := getSubDomain(cscope.LinodeCluster)
+
+	machines := slices.Clone(cscope.LinodeMachines.Items)
+	sort.SliceStable(machines, func(i, j int) bool {
+		return machines[i].CreationTimestamp.Before(&machines[j].CreationTimestamp)
+	})
+
+	firstMachine := true
+	var errs []error
+	for _, machine := range machines {
+		isFirst := firstMachine
+		firstMachine = false
+
+		if !machine.DeletionTimestamp.IsZero() {
+			continue
+		}
+
+		options, err := processLinodeMachine(ctx, cscope, machine, dnsTTLSec, subDomain, isFirst)
+		if errors.Is(err, util.ErrReconcileAgain) {
+			backends.Pending = true
+			continue
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("failed to process LinodeMachine %s: %w", machine.Name, err))
+			continue
+		}
+
+		for _, option := range options {
+			if option.DNSRecordType == linodego.RecordTypeAAAA {
+				backends.IPv6 = append(backends.IPv6, option.Target)
+			} else {
+				backends.IPv4 = append(backends.IPv4, option.Target)
+			}
+		}
+	}
+
+	if len(errs) > 0 {
+		return ControlPlaneBackends{}, errors.Join(errs...)
+	}
+
+	backends.IPv4 = normalizeIPs(backends.IPv4)
+	backends.IPv6 = normalizeIPs(backends.IPv6)
+
+	return backends, nil
+}
+
+// EnsureDNSHeadlessService mirrors the control plane backends of a DNS load-balanced
 // LinodeCluster into a headless Service and matching EndpointSlices in the management
-// cluster. This lets operators opt-in to serving the control plane endpoint locally via
-// CoreDNS's k8s_external/kubernetes plugin (with the "headless" directive), bypassing the
-// propagation delay of the externally managed A/AAAA records.
+// cluster. A management cluster can serve the control plane endpoint hostname from these
+// objects through CoreDNS, so clients there can reach the apiserver before public DNS
+// records exist or propagate.
+//
+// This inventory is reconciled independently of public DNS publication: it never calls a
+// DNS provider, and a DNS provider failure must not prevent it from being reconciled.
 //
 // The resources are inert: a headless Service (clusterIP: None) provisions no kube-proxy
-// rules and only ever resolves if an operator wires up CoreDNS to read it. They are owned
-// by the LinodeCluster so they are garbage collected when the cluster is deleted.
+// rules and only resolves if CoreDNS is configured to read it. The Service is owned by the
+// LinodeCluster and the EndpointSlices by the Service, so they are garbage collected when
+// the cluster is deleted.
+//
+// It returns util.ErrReconcileAgain, after updating the inventory, when a control plane
+// machine is still waiting for its readiness checks.
 func EnsureDNSHeadlessService(ctx context.Context, cscope *scope.ClusterScope) error {
-	ipv4IPs, ipv6IPs, err := getMachineIPs(cscope)
+	backends, err := GetControlPlaneBackends(ctx, cscope)
 	if err != nil {
-		return err
+		return fmt.Errorf("select control plane backends: %w", err)
 	}
 
 	port := int32(DetermineAPIServerLBPort(cscope)) // #nosec G115: valid port range
-	name := getSubDomain(cscope)
+	name := getSubDomain(cscope.LinodeCluster)
 	namespace := cscope.LinodeCluster.Namespace
 
 	svc, err := ensureHeadlessService(ctx, cscope, name, namespace, port)
@@ -45,15 +140,22 @@ func EnsureDNSHeadlessService(ctx context.Context, cscope *scope.ClusterScope) e
 		return fmt.Errorf("ensure headless service: %w", err)
 	}
 
-	if err := ensureEndpointSlice(ctx, cscope, svc, discoveryv1.AddressTypeIPv4, ipv4IPs, port); err != nil {
+	if err := ensureEndpointSlice(ctx, cscope, svc, discoveryv1.AddressTypeIPv4, backends.IPv4, port); err != nil {
 		return fmt.Errorf("ensure IPv4 endpointslice: %w", err)
 	}
-	if err := ensureEndpointSlice(ctx, cscope, svc, discoveryv1.AddressTypeIPv6, ipv6IPs, port); err != nil {
+	if err := ensureEndpointSlice(ctx, cscope, svc, discoveryv1.AddressTypeIPv6, backends.IPv6, port); err != nil {
 		return fmt.Errorf("ensure IPv6 endpointslice: %w", err)
 	}
 
+	if backends.Pending {
+		return util.ErrReconcileAgain
+	}
 	return nil
 }
+
+// errNotOwned is returned when an object with the inventory's name exists but is not
+// controlled by this LinodeCluster. CAPL never takes over such an object.
+var errNotOwned = errors.New("object exists and is not controlled by this LinodeCluster")
 
 func ensureHeadlessService(ctx context.Context, cscope *scope.ClusterScope, name, namespace string, port int32) (*corev1.Service, error) {
 	svc := &corev1.Service{
@@ -64,6 +166,9 @@ func ensureHeadlessService(ctx context.Context, cscope *scope.ClusterScope, name
 	}
 
 	_, err := controllerutil.CreateOrUpdate(ctx, cscope.Client, svc, func() error {
+		if svc.ResourceVersion != "" && !metav1.IsControlledBy(svc, cscope.LinodeCluster) {
+			return fmt.Errorf("service %s/%s: %w", namespace, name, errNotOwned)
+		}
 		if svc.Labels == nil {
 			svc.Labels = map[string]string{}
 		}
@@ -74,7 +179,7 @@ func ensureHeadlessService(ctx context.Context, cscope *scope.ClusterScope, name
 		// No selector: endpoints are managed by CAPL directly via EndpointSlices.
 		svc.Spec.Selector = nil
 		svc.Spec.Ports = []corev1.ServicePort{{
-			Name:     "apiserver",
+			Name:     headlessServicePortName,
 			Port:     port,
 			Protocol: corev1.ProtocolTCP,
 		}}
@@ -88,17 +193,31 @@ func ensureHeadlessService(ctx context.Context, cscope *scope.ClusterScope, name
 	return svc, nil
 }
 
-func ensureEndpointSlice(ctx context.Context, cscope *scope.ClusterScope, svc *corev1.Service, addressType discoveryv1.AddressType, ips []string, port int32) error {
-	suffix := "ipv4"
+func endpointSliceName(serviceName string, addressType discoveryv1.AddressType) string {
 	if addressType == discoveryv1.AddressTypeIPv6 {
-		suffix = "ipv6"
+		return serviceName + "-ipv6"
 	}
-	name := fmt.Sprintf("%s-%s", svc.Name, suffix)
+	return serviceName + "-ipv4"
+}
 
-	// When no addresses of this family exist, ensure any stale slice is removed.
+func ensureEndpointSlice(ctx context.Context, cscope *scope.ClusterScope, svc *corev1.Service, addressType discoveryv1.AddressType, ips []string, port int32) error {
+	slice := &discoveryv1.EndpointSlice{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      endpointSliceName(svc.Name, addressType),
+			Namespace: svc.Namespace,
+		},
+	}
+
+	// When no addresses of this family exist, remove any slice we own so that a deleted
+	// backend is no longer served.
 	if len(ips) == 0 {
-		slice := &discoveryv1.EndpointSlice{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: svc.Namespace}}
-		if err := cscope.Client.Delete(ctx, slice); err != nil && !apierrors.IsNotFound(err) {
+		if err := cscope.Client.Get(ctx, client.ObjectKeyFromObject(slice), slice); err != nil {
+			return client.IgnoreNotFound(err)
+		}
+		if !metav1.IsControlledBy(slice, svc) {
+			return fmt.Errorf("endpointslice %s/%s: %w", slice.Namespace, slice.Name, errNotOwned)
+		}
+		if err := cscope.Client.Delete(ctx, slice, client.Preconditions{UID: &slice.UID}); err != nil && !apierrors.IsNotFound(err) {
 			return err
 		}
 		return nil
@@ -107,35 +226,63 @@ func ensureEndpointSlice(ctx context.Context, cscope *scope.ClusterScope, svc *c
 	endpoints := make([]discoveryv1.Endpoint, 0, len(ips))
 	for _, ip := range ips {
 		endpoints = append(endpoints, discoveryv1.Endpoint{
-			Addresses:  []string{ip},
-			Conditions: discoveryv1.EndpointConditions{Ready: util.Pointer(true)},
+			Addresses: []string{ip},
+			Conditions: discoveryv1.EndpointConditions{
+				Ready:       new(true),
+				Serving:     new(true),
+				Terminating: new(false),
+			},
 		})
 	}
 
-	slice := &discoveryv1.EndpointSlice{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      name,
-			Namespace: svc.Namespace,
-		},
-	}
-
 	_, err := controllerutil.CreateOrUpdate(ctx, cscope.Client, slice, func() error {
+		if slice.ResourceVersion != "" && !metav1.IsControlledBy(slice, svc) {
+			return fmt.Errorf("endpointslice %s/%s: %w", slice.Namespace, slice.Name, errNotOwned)
+		}
 		if slice.Labels == nil {
 			slice.Labels = map[string]string{}
 		}
 		// Required so the kubernetes/k8s_external plugin associates the slice with the Service.
 		slice.Labels[discoveryv1.LabelServiceName] = svc.Name
+		slice.Labels[discoveryv1.LabelManagedBy] = endpointSliceManagedByValue
 		slice.Labels[headlessServiceManagedByLabel] = headlessServiceManagedByValue
 
 		slice.AddressType = addressType
 		slice.Endpoints = endpoints
 		slice.Ports = []discoveryv1.EndpointPort{{
-			Name:     util.Pointer("apiserver"),
-			Port:     util.Pointer(port),
-			Protocol: util.Pointer(corev1.ProtocolTCP),
+			Name:     new(headlessServicePortName),
+			Port:     new(port),
+			Protocol: new(corev1.ProtocolTCP),
 		}}
 
 		return controllerutil.SetControllerReference(svc, slice, cscope.Client.Scheme())
 	})
 	return err
+}
+
+// normalizeIPs returns the unique addresses in canonical form, in a stable order, so that
+// repeated reconciles do not rewrite an unchanged EndpointSlice.
+func normalizeIPs(ips []string) []string {
+	if len(ips) == 0 {
+		return nil
+	}
+	seen := make(map[netip.Addr]struct{}, len(ips))
+	addrs := make([]netip.Addr, 0, len(ips))
+	for _, ip := range ips {
+		addr, err := netip.ParseAddr(ip)
+		if err != nil {
+			continue
+		}
+		if _, ok := seen[addr]; ok {
+			continue
+		}
+		seen[addr] = struct{}{}
+		addrs = append(addrs, addr)
+	}
+	sort.Slice(addrs, func(i, j int) bool { return addrs[i].Less(addrs[j]) })
+	out := make([]string, 0, len(addrs))
+	for _, addr := range addrs {
+		out = append(out, addr.String())
+	}
+	return out
 }

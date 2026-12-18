@@ -5,21 +5,45 @@ plane endpoint (e.g. `test-cluster-abc123.test.net`) only resolves once the A/AA
 propagate through Linode/Akamai DNS. During bootstrap this adds an indeterminate delay before
 nodes and tooling can reach the apiserver.
 
-To remove that delay, CAPL **automatically** mirrors the ready control plane node IPs into a
+To remove that delay, CAPL **automatically** mirrors the control plane endpoint into a
 headless `Service` and matching `EndpointSlices` in the management cluster for every DNS-type
 `LinodeCluster`. These objects are inert: a headless Service (`clusterIP: None`) creates no
 kube-proxy rules and is never resolved unless you explicitly point CoreDNS at it. They are
 owned by the `LinodeCluster`, so they are garbage collected when the cluster is deleted.
 
+CAPL reconciles this inventory before, and independently of, public DNS publication. If the
+Linode or Akamai DNS API fails, the `Service` and `EndpointSlices` are still created and kept
+up to date; publication of the public records is retried separately.
+
 For a cluster `test-cluster-abc123` in namespace `default`, CAPL maintains:
 
 | Object | Name | Notes |
 |--------|------|-------|
-| `Service` (headless) | `test-cluster-abc123` | port 6443, no selector |
-| `EndpointSlice` | `test-cluster-abc123-ipv4` | one entry per ready node IPv4 |
-| `EndpointSlice` | `test-cluster-abc123-ipv6` | created only when IPv6 IPs exist |
+| `Service` (headless) | `test-cluster-abc123` | apiserver port, no selector |
+| `EndpointSlice` | `test-cluster-abc123-ipv4` | created only when IPv4 backends exist |
+| `EndpointSlice` | `test-cluster-abc123-ipv6` | created only when IPv6 backends exist |
 
-All are labeled `app.kubernetes.io/managed-by: cluster-api-provider-linode`.
+All are labeled `app.kubernetes.io/managed-by: cluster-api-provider-linode`. The names follow
+the DNS subdomain, so `dnsSubDomainOverride` and `dnsUniqueIdentifier` apply. CAPL refuses to
+modify a `Service` or `EndpointSlice` of the same name that it does not own.
+
+### Which addresses are published
+
+The inventory holds the same addresses as the public A/AAAA records:
+
+- Only `ExternalIP` machine addresses: the public IPv4 address, and the public IPv6 address
+  (the VPC IPv6 address when the VPC has public IPv6). VPC and private addresses are left out,
+  because a management cluster outside the workload VPC cannot route to them.
+- The oldest control plane machine is published as soon as it has an address. Every
+  readiness signal that comes from the workload cluster (KubeadmControlPlane machine
+  conditions, Node readiness) needs a client to reach the apiserver through this hostname
+  first, so waiting for one would deadlock bootstrap.
+- Every other control plane machine is published only once its readiness checks pass: the
+  KubeadmControlPlane apiserver, controller-manager, scheduler and etcd conditions, or the
+  Machine `Ready` condition when the Machine is not owned by a KubeadmControlPlane. A
+  replacement node is not handed out before its apiserver is serving.
+- A machine is removed as soon as its `Machine` or `LinodeMachine` starts deleting, which is
+  before CAPI drains it, so clients stop picking it during a rollout.
 
 ## Opt-in via CoreDNS
 
@@ -42,8 +66,8 @@ test.net {
 ```
 
 With this, a query for `test-cluster-abc123.test.net` resolves immediately from the
-management cluster's live state, returning all control plane node IPs in round-robin —
-identical to the external records, but with no propagation wait.
+management cluster's live state, returning the published control plane addresses in
+round-robin: the same set as the external records, without the propagation wait.
 
 ## Verify
 

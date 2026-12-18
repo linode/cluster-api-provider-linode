@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 
@@ -30,13 +31,6 @@ func addMachineToLB(ctx context.Context, clusterScope *scope.ClusterScope) error
 	if clusterScope.LinodeCluster.Spec.Network.LoadBalancerType == lbTypeDNS {
 		if err := services.EnsureDNSEntries(ctx, clusterScope, "create"); err != nil {
 			logger.Error(err, "Failed to ensure DNS entries")
-			return err
-		}
-		// Mirror the control plane IPs into a headless Service in the management cluster so
-		// operators can resolve the endpoint locally via CoreDNS without waiting for DNS
-		// propagation. The records are inert unless CoreDNS is explicitly configured.
-		if err := services.EnsureDNSHeadlessService(ctx, clusterScope); err != nil {
-			logger.Error(err, "Failed to ensure DNS headless service")
 			return err
 		}
 		return nil
@@ -75,6 +69,25 @@ func addMachineToLB(ctx context.Context, clusterScope *scope.ClusterScope) error
 	}
 
 	return nil
+}
+
+// reconcileEndpointInventory mirrors the control plane backends of a DNS load-balanced
+// cluster into a headless Service and EndpointSlices in the management cluster. It runs
+// before, and independently of, public DNS publication, so a DNS provider error or delay
+// never prevents the in-cluster inventory from being created or updated.
+func reconcileEndpointInventory(ctx context.Context, logger logr.Logger, clusterScope *scope.ClusterScope) (ctrl.Result, error) {
+	if clusterScope.LinodeCluster.Spec.Network.LoadBalancerType != lbTypeDNS {
+		return ctrl.Result{}, nil
+	}
+	if err := services.EnsureDNSHeadlessService(ctx, clusterScope); err != nil {
+		if errors.Is(err, util.ErrReconcileAgain) {
+			logger.Info("re-queuing control plane endpoint inventory, a control plane machine is not ready yet")
+			return ctrl.Result{RequeueAfter: reconciler.WithJitter(reconciler.DefaultMachineControllerRetryDelay)}, nil
+		}
+		logger.Error(err, "Failed to ensure control plane endpoint inventory")
+		return ctrl.Result{}, err
+	}
+	return ctrl.Result{}, nil
 }
 
 func removeMachineFromDNS(ctx context.Context, logger logr.Logger, clusterScope *scope.ClusterScope) error {

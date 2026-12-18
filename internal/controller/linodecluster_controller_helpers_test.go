@@ -15,9 +15,7 @@ import (
 	"go.uber.org/mock/gomock"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
-	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -465,15 +463,6 @@ func TestAddMachineToLB(t *testing.T) {
 				mockDNSClient.EXPECT().GetRecord(gomock.Any(), gomock.Any()).Return(&dns.GetRecordResponse{}, nil).AnyTimes()
 				mockDNSClient.EXPECT().DeleteRecord(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
 				mockDNSClient.EXPECT().UpdateRecord(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
-				// EnsureDNSHeadlessService mirrors the control plane into a headless Service/EndpointSlices.
-				testScheme := runtime.NewScheme()
-				_ = clientgoscheme.AddToScheme(testScheme)
-				_ = infrav1alpha2.AddToScheme(testScheme)
-				mockK8sClient.EXPECT().Scheme().Return(testScheme).AnyTimes()
-				mockK8sClient.EXPECT().Get(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
-				mockK8sClient.EXPECT().Create(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
-				mockK8sClient.EXPECT().Update(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
-				mockK8sClient.EXPECT().Delete(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
 			},
 			expectedError: false,
 		},
