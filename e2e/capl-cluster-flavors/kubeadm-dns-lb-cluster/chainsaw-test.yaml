@@ -21,6 +21,10 @@ spec:
       value: 'lkedevs.net'
     - name: dnsSubdomain
       value: (join('.', [($cluster), 'capl-e2e']))
+    # Name of the headless Service that mirrors the control plane endpoint.
+    # The subdomain has a dot, which a Service name cannot have, so CAPL turns it into '-'.
+    - name: inventoryService
+      value: (join('-', [($cluster), 'capl-e2e']))
   template: true
   steps:
     - name: Check if CAPI provider resources exist
@@ -79,6 +83,39 @@ spec:
         - describe:
             apiVersion: addons.cluster.x-k8s.io/v1alpha1
             kind: HelmReleaseProxy
+    - name: Assert the control plane endpoint inventory exists
+      try:
+        - assert:
+            resource:
+              apiVersion: v1
+              kind: Service
+              metadata:
+                name: ($inventoryService)
+                namespace: ($namespace)
+                labels:
+                  app.kubernetes.io/managed-by: cluster-api-provider-linode
+                annotations:
+                  infrastructure.cluster.x-k8s.io/control-plane-endpoint-host: (join('.', [($dnsSubdomain), ($dnsRootDomain)]))
+              spec:
+                clusterIP: None
+        - assert:
+            resource:
+              apiVersion: discovery.k8s.io/v1
+              kind: EndpointSlice
+              metadata:
+                name: (join('-', [($inventoryService), 'ipv4']))
+                namespace: ($namespace)
+                labels:
+                  kubernetes.io/service-name: ($inventoryService)
+              addressType: IPv4
+              (length(endpoints) > `0`): true
+      catch:
+        - describe:
+            apiVersion: v1
+            kind: Service
+        - describe:
+            apiVersion: discovery.k8s.io/v1
+            kind: EndpointSlice
     - name: Assert DNS records exist in the Linode API
       bindings:
         - name: expectedDnsRecordCount
