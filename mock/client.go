@@ -948,6 +948,21 @@ func (mr *MockLinodeClientMockRecorder) UpdateInstanceFirewalls(ctx, linodeID, o
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UpdateInstanceFirewalls", reflect.TypeOf((*MockLinodeClient)(nil).UpdateInstanceFirewalls), ctx, linodeID, opts)
 }
 
+// UpdateInterface mocks base method.
+func (m *MockLinodeClient) UpdateInterface(ctx context.Context, linodeID, interfaceID int, opts linodego.LinodeInterfaceUpdateOptions) (*linodego.LinodeInterface, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "UpdateInterface", ctx, linodeID, interfaceID, opts)
+	ret0, _ := ret[0].(*linodego.LinodeInterface)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// UpdateInterface indicates an expected call of UpdateInterface.
+func (mr *MockLinodeClientMockRecorder) UpdateInterface(ctx, linodeID, interfaceID, opts any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UpdateInterface", reflect.TypeOf((*MockLinodeClient)(nil).UpdateInterface), ctx, linodeID, interfaceID, opts)
+}
+
 // UpdateObjectStorageBucketAccess mocks base method.
 func (m *MockLinodeClient) UpdateObjectStorageBucketAccess(ctx context.Context, clusterOrRegionID, label string, opts linodego.ObjectStorageBucketUpdateAccessOptions) error {
 	m.ctrl.T.Helper()
@@ -2276,6 +2291,21 @@ func (m *MockLinodeInterfacesClient) ListInterfaces(ctx context.Context, linodeI
 func (mr *MockLinodeInterfacesClientMockRecorder) ListInterfaces(ctx, linodeID, opts any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ListInterfaces", reflect.TypeOf((*MockLinodeInterfacesClient)(nil).ListInterfaces), ctx, linodeID, opts)
+}
+
+// UpdateInterface mocks base method.
+func (m *MockLinodeInterfacesClient) UpdateInterface(ctx context.Context, linodeID, interfaceID int, opts linodego.LinodeInterfaceUpdateOptions) (*linodego.LinodeInterface, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "UpdateInterface", ctx, linodeID, interfaceID, opts)
+	ret0, _ := ret[0].(*linodego.LinodeInterface)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// UpdateInterface indicates an expected call of UpdateInterface.
+func (mr *MockLinodeInterfacesClientMockRecorder) UpdateInterface(ctx, linodeID, interfaceID, opts any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UpdateInterface", reflect.TypeOf((*MockLinodeInterfacesClient)(nil).UpdateInterface), ctx, linodeID, interfaceID, opts)
 }
 
 // MockK8sClient is a mock of K8sClient interface.
