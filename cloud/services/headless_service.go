@@ -2,20 +2,25 @@ package services
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/netip"
 	"slices"
 	"sort"
+	"strings"
 
 	"github.com/linode/linodego/v3"
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
+	"github.com/linode/cluster-api-provider-linode/api/v1alpha2"
 	"github.com/linode/cluster-api-provider-linode/cloud/scope"
 	"github.com/linode/cluster-api-provider-linode/util"
 	rutil "github.com/linode/cluster-api-provider-linode/util/reconciler"
@@ -33,6 +38,12 @@ const (
 	endpointSliceManagedByValue = "cluster-api-provider-linode.infrastructure.cluster.x-k8s.io"
 
 	headlessServicePortName = "apiserver"
+
+	headlessServiceNameHashLength = 8
+
+	// ControlPlaneEndpointHostAnnotation records, on the headless Service, the control
+	// plane endpoint hostname that the Service's EndpointSlices answer for.
+	ControlPlaneEndpointHostAnnotation = "infrastructure.cluster.x-k8s.io/control-plane-endpoint-host"
 )
 
 // ControlPlaneBackends are the addresses the control plane endpoint hostname resolves to.
@@ -132,7 +143,7 @@ func EnsureDNSHeadlessService(ctx context.Context, cscope *scope.ClusterScope) e
 	}
 
 	port := int32(DetermineAPIServerLBPort(cscope)) // #nosec G115: valid port range
-	name := getSubDomain(cscope.LinodeCluster)
+	name := HeadlessServiceName(cscope.LinodeCluster)
 	namespace := cscope.LinodeCluster.Namespace
 
 	svc, err := ensureHeadlessService(ctx, cscope, name, namespace, port)
@@ -151,6 +162,45 @@ func EnsureDNSHeadlessService(ctx context.Context, cscope *scope.ClusterScope) e
 		return util.ErrReconcileAgain
 	}
 	return nil
+}
+
+// HeadlessServiceName returns the name of the headless Service that mirrors the control
+// plane endpoint of a DNS load-balanced LinodeCluster.
+//
+// It is the DNS subdomain when that is a valid Service name. A Service name must be a
+// single DNS label, so otherwise dots and other invalid characters become '-', a leading
+// non-letter gets a "capl-" prefix and, when that is still too long, the name is shortened
+// and given a hash suffix. The full hostname is always recorded in the
+// ControlPlaneEndpointHostAnnotation of the Service.
+func HeadlessServiceName(lc *v1alpha2.LinodeCluster) string {
+	subDomain := getSubDomain(lc)
+	if len(validation.IsDNS1035Label(subDomain)) == 0 {
+		return subDomain
+	}
+
+	name := strings.Map(func(r rune) rune {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9', r == '-':
+			return r
+		case r >= 'A' && r <= 'Z':
+			return r + ('a' - 'A')
+		default:
+			return '-'
+		}
+	}, subDomain)
+	name = strings.Trim(name, "-")
+	if name == "" || name[0] < 'a' || name[0] > 'z' {
+		name = "capl-" + name
+	}
+	name = strings.TrimRight(name, "-")
+	if len(name) <= validation.DNS1035LabelMaxLength {
+		return name
+	}
+
+	sum := sha256.Sum256([]byte(subDomain))
+	suffix := hex.EncodeToString(sum[:])[:headlessServiceNameHashLength]
+	name = strings.TrimRight(name[:validation.DNS1035LabelMaxLength-len(suffix)-1], "-")
+	return name + "-" + suffix
 }
 
 // errNotOwned is returned when an object with the inventory's name exists but is not
@@ -173,6 +223,10 @@ func ensureHeadlessService(ctx context.Context, cscope *scope.ClusterScope, name
 			svc.Labels = map[string]string{}
 		}
 		svc.Labels[headlessServiceManagedByLabel] = headlessServiceManagedByValue
+		if svc.Annotations == nil {
+			svc.Annotations = map[string]string{}
+		}
+		svc.Annotations[ControlPlaneEndpointHostAnnotation] = BuildFQDN(cscope.LinodeCluster)
 
 		svc.Spec.ClusterIP = corev1.ClusterIPNone
 		svc.Spec.Type = corev1.ServiceTypeClusterIP

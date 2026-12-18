@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/validation"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	kcpv1beta2 "sigs.k8s.io/cluster-api/api/controlplane/kubeadm/v1beta2"
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
@@ -358,6 +360,59 @@ func TestEnsureDNSHeadlessService_RefusesToTakeOverService(t *testing.T) {
 	assert.Equal(t, "10.96.0.10", svc.Spec.ClusterIP)
 	assert.Empty(t, svc.OwnerReferences)
 	assert.Nil(t, env.sliceAddresses("test-cluster-ipv4"))
+}
+
+func TestEnsureDNSHeadlessService_MultiLabelSubDomain(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	env := newHeadlessTestEnv(t)
+	env.add(newControlPlaneMachine("m1", 0, true, externalIP("192.0.2.10")))
+	env.scope.LinodeCluster.Spec.Network.DNSSubDomainOverride = "admin.capl-e2e"
+
+	require.NoError(t, EnsureDNSHeadlessService(ctx, env.scope))
+
+	svc := &corev1.Service{}
+	require.NoError(t, env.client.Get(ctx, types.NamespacedName{Name: "admin-capl-e2e", Namespace: headlessTestNamespace}, svc))
+	assert.Equal(t, "admin.capl-e2e.example.com", svc.Annotations[ControlPlaneEndpointHostAnnotation])
+	assert.Equal(t, []string{"192.0.2.10"}, env.sliceAddresses("admin-capl-e2e-ipv4"))
+}
+
+func TestHeadlessServiceName(t *testing.T) {
+	t.Parallel()
+	longLabel := strings.Repeat("a", 70)
+	tests := []struct {
+		name      string
+		subDomain string
+		want      string
+	}{
+		{name: "valid label is kept", subDomain: "test-cluster", want: "test-cluster"},
+		{name: "dots become dashes", subDomain: "admin.capl-e2e", want: "admin-capl-e2e"},
+		{name: "upper case and underscores", subDomain: "Admin_API.Example", want: "admin-api-example"},
+		{name: "leading digit gets a prefix", subDomain: "1st.cluster", want: "capl-1st-cluster"},
+		{name: "too long is shortened with a hash", subDomain: longLabel + ".x"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			lc := &infrav1alpha2.LinodeCluster{
+				ObjectMeta: metav1.ObjectMeta{Name: "unused"},
+				Spec: infrav1alpha2.LinodeClusterSpec{Network: infrav1alpha2.NetworkSpec{
+					DNSRootDomain:        "example.com",
+					DNSSubDomainOverride: tc.subDomain,
+				}},
+			}
+			got := HeadlessServiceName(lc)
+			assert.Empty(t, validation.IsDNS1035Label(got), "invalid service name %q", got)
+			if tc.want != "" {
+				assert.Equal(t, tc.want, got)
+				return
+			}
+			assert.Len(t, got, validation.DNS1035LabelMaxLength)
+			assert.NotEqual(t, got, HeadlessServiceName(&infrav1alpha2.LinodeCluster{Spec: infrav1alpha2.LinodeClusterSpec{Network: infrav1alpha2.NetworkSpec{
+				DNSSubDomainOverride: longLabel + ".y",
+			}}}), "different hostnames must not share a name")
+		})
+	}
 }
 
 func TestNormalizeIPs(t *testing.T) {

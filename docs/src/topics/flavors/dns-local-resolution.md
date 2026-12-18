@@ -23,9 +23,16 @@ For a cluster `test-cluster-abc123` in namespace `default`, CAPL maintains:
 | `EndpointSlice` | `test-cluster-abc123-ipv4` | created only when IPv4 backends exist |
 | `EndpointSlice` | `test-cluster-abc123-ipv6` | created only when IPv6 backends exist |
 
-All are labeled `app.kubernetes.io/managed-by: cluster-api-provider-linode`. The names follow
-the DNS subdomain, so `dnsSubDomainOverride` and `dnsUniqueIdentifier` apply. CAPL refuses to
-modify a `Service` or `EndpointSlice` of the same name that it does not own.
+All are labeled `app.kubernetes.io/managed-by: cluster-api-provider-linode`, and the `Service`
+carries the full endpoint hostname in the
+`infrastructure.cluster.x-k8s.io/control-plane-endpoint-host` annotation.
+
+The `Service` is named after the DNS subdomain, so `dnsSubDomainOverride` and
+`dnsUniqueIdentifier` apply. A Service name must be a single DNS label, so a subdomain such as
+`admin.capl-e2e` becomes `admin-capl-e2e`: dots and other invalid characters become `-`, a
+name that does not start with a letter gets a `capl-` prefix, and a name longer than 63
+characters is shortened and given a hash suffix. CAPL refuses to modify a `Service` or
+`EndpointSlice` of the same name that it does not own.
 
 ### Which addresses are published
 
@@ -64,6 +71,9 @@ test.net {
     fallthrough
 }
 ```
+
+This example assumes a single-label subdomain. For a multi-label subdomain, rewrite to the
+`Service` name described above.
 
 With this, a query for `test-cluster-abc123.test.net` resolves immediately from the
 management cluster's live state, returning the published control plane addresses in
