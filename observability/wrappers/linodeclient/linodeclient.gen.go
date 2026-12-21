@@ -1534,6 +1534,33 @@ func (_d LinodeClientWithTracing) UpdateInstanceFirewalls(ctx context.Context, l
 	return _d.LinodeClient.UpdateInstanceFirewalls(ctx, linodeID, opts)
 }
 
+// UpdateInterface implements _sourceClients.LinodeClient
+func (_d LinodeClientWithTracing) UpdateInterface(ctx context.Context, linodeID int, interfaceID int, opts linodego.LinodeInterfaceUpdateOptions) (lp1 *linodego.LinodeInterface, err error) {
+	ctx, _span := tracing.Start(ctx, "_sourceClients.LinodeClient.UpdateInterface")
+	defer func() {
+		if _d._spanDecorator != nil {
+			_d._spanDecorator(_span, map[string]interface{}{
+				"ctx":         ctx,
+				"linodeID":    linodeID,
+				"interfaceID": interfaceID,
+				"opts":        opts}, map[string]interface{}{
+				"lp1": lp1,
+				"err": err})
+		}
+
+		if err != nil {
+			_span.RecordError(err)
+			_span.SetAttributes(
+				attribute.String("event", "error"),
+				attribute.String("message", err.Error()),
+			)
+		}
+
+		_span.End()
+	}()
+	return _d.LinodeClient.UpdateInterface(ctx, linodeID, interfaceID, opts)
+}
+
 // UpdateObjectStorageBucketAccess implements _sourceClients.LinodeClient
 func (_d LinodeClientWithTracing) UpdateObjectStorageBucketAccess(ctx context.Context, clusterOrRegionID string, label string, opts linodego.ObjectStorageBucketUpdateAccessOptions) (err error) {
 	ctx, _span := tracing.Start(ctx, "_sourceClients.LinodeClient.UpdateObjectStorageBucketAccess")
