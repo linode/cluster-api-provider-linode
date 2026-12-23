@@ -2,11 +2,15 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 
 	"github.com/go-logr/logr"
 	"github.com/linode/linodego/v3"
+	corev1 "k8s.io/api/core/v1"
+	discoveryv1 "k8s.io/api/discovery/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
 	kutil "sigs.k8s.io/cluster-api/util"
@@ -68,6 +72,29 @@ func addMachineToLB(ctx context.Context, clusterScope *scope.ClusterScope) error
 	}
 
 	return nil
+}
+
+// reconcileEndpointInventory mirrors the control plane backends of a DNS load-balanced
+// cluster into a headless Service and EndpointSlices in the management cluster. It runs
+// before, and independently of, public DNS publication, so a DNS provider error or delay
+// never prevents the in-cluster inventory from being created or updated.
+func reconcileEndpointInventory(ctx context.Context, logger logr.Logger, clusterScope *scope.ClusterScope) (ctrl.Result, error) {
+	if clusterScope.LinodeCluster.Spec.Network.LoadBalancerType != lbTypeDNS {
+		if err := services.DeleteDNSHeadlessServices(ctx, clusterScope); err != nil {
+			logger.Error(err, "Failed to delete control plane endpoint inventory")
+			return ctrl.Result{}, err
+		}
+		return ctrl.Result{}, nil
+	}
+	if err := services.EnsureDNSHeadlessService(ctx, clusterScope); err != nil {
+		if errors.Is(err, util.ErrReconcileAgain) {
+			logger.Info("re-queuing control plane endpoint inventory, a control plane machine is not ready yet")
+			return ctrl.Result{RequeueAfter: reconciler.WithJitter(reconciler.DefaultMachineControllerRetryDelay)}, nil
+		}
+		logger.Error(err, "Failed to ensure control plane endpoint inventory")
+		return ctrl.Result{}, err
+	}
+	return ctrl.Result{}, nil
 }
 
 func removeMachineFromDNS(ctx context.Context, logger logr.Logger, clusterScope *scope.ClusterScope) error {
@@ -177,6 +204,35 @@ func machineToLinodeCluster(tracedClient client.Client, logger logr.Logger) hand
 		})
 
 		return result
+	}
+}
+
+// endpointSliceToLinodeCluster maps an EndpointSlice of the control plane endpoint
+// inventory to the LinodeCluster that controls its Service.
+func endpointSliceToLinodeCluster(tracedClient client.Client, logger logr.Logger) handler.MapFunc {
+	logger = logger.WithName("LinodeClusterReconciler").WithName("endpointSliceToLinodeCluster")
+
+	return func(ctx context.Context, obj client.Object) []ctrl.Request {
+		ctx, cancel := context.WithTimeout(ctx, reconciler.DefaultMappingTimeout)
+		defer cancel()
+
+		if obj.GetLabels()[services.EndpointInventoryLabel] != services.EndpointInventoryLabelValue {
+			return nil
+		}
+		serviceName := obj.GetLabels()[discoveryv1.LabelServiceName]
+		if serviceName == "" {
+			return nil
+		}
+		svc := &corev1.Service{}
+		if err := tracedClient.Get(ctx, types.NamespacedName{Namespace: obj.GetNamespace(), Name: serviceName}, svc); err != nil {
+			logger.V(1).Info("Failed to get Service for EndpointSlice", "service", serviceName, "error", err.Error())
+			return nil
+		}
+		owner := metav1.GetControllerOf(svc)
+		if owner == nil || owner.Kind != "LinodeCluster" || owner.APIVersion != infrav1alpha2.GroupVersion.String() {
+			return nil
+		}
+		return []ctrl.Request{{NamespacedName: types.NamespacedName{Namespace: svc.Namespace, Name: owner.Name}}}
 	}
 }
 

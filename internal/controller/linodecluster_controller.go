@@ -25,6 +25,7 @@ import (
 
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
+	discoveryv1 "k8s.io/api/discovery/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	utilerrors "k8s.io/apimachinery/pkg/util/errors"
@@ -71,6 +72,8 @@ type LinodeClusterReconciler struct {
 // +kubebuilder:rbac:groups=infrastructure.cluster.x-k8s.io,resources=linodeclusters,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=infrastructure.cluster.x-k8s.io,resources=linodeclusters/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=infrastructure.cluster.x-k8s.io,resources=linodeclusters/finalizers,verbs=update
+// +kubebuilder:rbac:groups="",resources=services,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=discovery.k8s.io,resources=endpointslices,verbs=get;list;watch;create;update;patch;delete
 
 // +kubebuilder:rbac:groups=controlplane.cluster.x-k8s.io,resources=kubeadmcontrolplanes,verbs=get;list;watch
 
@@ -207,9 +210,26 @@ func (r *LinodeClusterReconciler) reconcile(
 		Reason: "LoadBalancerReady", // We have to set the reason to not fail object patching
 	})
 
+	// The in-cluster endpoint inventory is reconciled first and on its own: neither a
+	// machine that is still waiting for addresses nor a public DNS provider failure below
+	// may hold back adding a ready backend or removing a deleted one.
+	inventoryRes, inventoryErr := reconcileEndpointInventory(ctx, logger, clusterScope)
+
+	lbRes, lbErr := r.reconcileLoadBalancerBackends(ctx, logger, clusterScope)
+	if inventoryErr != nil {
+		return ctrl.Result{}, inventoryErr
+	}
+	if lbErr != nil {
+		return lbRes, lbErr
+	}
+
+	return lowestNonZeroResult(inventoryRes, lbRes), nil
+}
+
+func (r *LinodeClusterReconciler) reconcileLoadBalancerBackends(ctx context.Context, logger logr.Logger, clusterScope *scope.ClusterScope) (ctrl.Result, error) {
 	for _, eachMachine := range clusterScope.LinodeMachines.Items {
 		if len(eachMachine.Status.Addresses) == 0 {
-			return res, nil
+			return ctrl.Result{}, nil
 		}
 	}
 
@@ -222,7 +242,21 @@ func (r *LinodeClusterReconciler) reconcile(
 		return retryIfTransient(err, logger)
 	}
 
-	return res, nil
+	return ctrl.Result{}, nil
+}
+
+// lowestNonZeroResult returns the result that requeues soonest.
+func lowestNonZeroResult(first, second ctrl.Result) ctrl.Result {
+	switch {
+	case first.IsZero():
+		return second
+	case second.IsZero():
+		return first
+	case first.RequeueAfter <= second.RequeueAfter:
+		return first
+	default:
+		return second
+	}
 }
 
 func (r *LinodeClusterReconciler) performPreflightChecks(ctx context.Context, logger logr.Logger, clusterScope *scope.ClusterScope) (ctrl.Result, error) {
@@ -570,6 +604,12 @@ func (r *LinodeClusterReconciler) SetupWithManager(mgr ctrl.Manager, options crc
 		Watches(
 			&infrav1alpha2.LinodeMachine{},
 			handler.EnqueueRequestsFromMapFunc(linodeMachineToLinodeCluster(r.TracedClient(), mgr.GetLogger())),
+		).
+		// Restore the control plane endpoint inventory promptly if it is changed or deleted.
+		Owns(&corev1.Service{}).
+		Watches(
+			&discoveryv1.EndpointSlice{},
+			handler.EnqueueRequestsFromMapFunc(endpointSliceToLinodeCluster(r.TracedClient(), mgr.GetLogger())),
 		).Complete(wrappedruntimereconciler.NewRuntimeReconcilerWithTracing(r, wrappedruntimereconciler.DefaultDecorator()))
 	if err != nil {
 		return fmt.Errorf("failed to build controller: %w", err)
