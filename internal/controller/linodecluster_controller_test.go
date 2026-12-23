@@ -39,6 +39,7 @@ import (
 
 	infrav1alpha2 "github.com/linode/cluster-api-provider-linode/api/v1alpha2"
 	"github.com/linode/cluster-api-provider-linode/cloud/scope"
+	"github.com/linode/cluster-api-provider-linode/cloud/services"
 	"github.com/linode/cluster-api-provider-linode/mock"
 	rec "github.com/linode/cluster-api-provider-linode/util/reconciler"
 
@@ -1130,7 +1131,7 @@ var _ = Describe("cluster-dns-endpoint-inventory", Ordered, Label("cluster", "cl
 		namespace   = "dns-endpoint-inventory"
 		clusterName = "inventory"
 		machineName = "inventory-control-plane-0"
-		serviceName = "inventory-abc123"
+		subDomain   = "inventory-abc123"
 		publicIPv4  = "192.0.2.10"
 		publicIPv6  = "2001:db8::10"
 		vpcIPv4     = "10.0.0.2"
@@ -1144,7 +1145,7 @@ var _ = Describe("cluster-dns-endpoint-inventory", Ordered, Label("cluster", "cl
 		Spec: infrav1alpha2.LinodeClusterSpec{
 			Region: "us-ord",
 			ControlPlaneEndpoint: clusterv1.APIEndpoint{
-				Host: serviceName + ".lkedevs.net",
+				Host: subDomain + ".lkedevs.net",
 				Port: 6443,
 			},
 			Network: infrav1alpha2.NetworkSpec{
@@ -1154,6 +1155,8 @@ var _ = Describe("cluster-dns-endpoint-inventory", Ordered, Label("cluster", "cl
 			},
 		},
 	}
+
+	serviceName := services.HeadlessServiceName(&linodeCluster)
 
 	ctlrSuite := NewControllerSuite(GinkgoT(), mock.MockLinodeClient{})
 	reconciler := LinodeClusterReconciler{}

@@ -15,32 +15,31 @@ CAPL reconciles this inventory before, and independently of, public DNS publicat
 Linode or Akamai DNS API fails, the `Service` and `EndpointSlices` are still created and kept
 up to date; publication of the public records is retried separately.
 
-For a cluster `test-cluster-abc123` in namespace `default`, CAPL maintains:
+For a cluster with endpoint `test-cluster-abc123.test.net` in namespace `default`, CAPL
+maintains:
 
 | Object | Name | Notes |
 |--------|------|-------|
-| `Service` (headless) | `test-cluster-abc123` | apiserver port, no selector |
-| `EndpointSlice` | `test-cluster-abc123-ipv4` | created only when IPv4 backends exist |
-| `EndpointSlice` | `test-cluster-abc123-ipv6` | created only when IPv6 backends exist |
+| `Service` (headless) | `test-cluster-abc123-<hash>` | apiserver port, no selector |
+| `EndpointSlice` | `test-cluster-abc123-<hash>-ipv4` | exists only while IPv4 backends exist |
+| `EndpointSlice` | `test-cluster-abc123-<hash>-ipv6` | exists only while IPv6 backends exist |
 
 All are labeled `app.kubernetes.io/managed-by: cluster-api-provider-linode`, and the `Service`
 carries the full endpoint hostname in the
 `infrastructure.cluster.x-k8s.io/control-plane-endpoint-host` annotation.
 
-The `Service` is named after the DNS subdomain, so `dnsSubDomainOverride` and
-`dnsUniqueIdentifier` apply. When the subdomain is already a valid Service name (a single
-lowercase DNS label of at most 63 characters that starts with a letter), it is used as is. Any other
-subdomain is mapped to one: dots and other invalid characters become `-`, a `capl-` prefix is
-added when it does not start with a letter, and a hash of the full endpoint hostname is
-appended, shortening the name to fit. For example, `admin.capl-e2e` becomes
-`admin-capl-e2e-<hash>`. The hash keeps it apart from a cluster whose subdomain is
-`admin-capl-e2e`. When the subdomain changes, or the cluster stops using DNS load balancing,
-CAPL deletes the `Service` it created.
+The `Service` name is the DNS subdomain (so `dnsSubDomainOverride` and `dnsUniqueIdentifier`
+apply) followed by `-` and a hash of the full endpoint hostname. A Service name must be a
+single DNS label, so dots and other invalid characters in the subdomain become `-`, a `capl-`
+prefix is added when it does not start with a letter, and the subdomain is shortened to fit
+63 characters. For example, `admin.capl-e2e` becomes `admin-capl-e2e-<hash>`. The hash keeps
+apart hostnames that would otherwise share a name, such as `admin.zone-a.example` and
+`admin.zone-b.example`, or `admin.capl-e2e.example.com` and `admin-capl-e2e.example.com`.
+Do not derive the name yourself: find the `Service` by its annotation, as shown below.
 
-A valid single-label subdomain does not include the root domain, so two `LinodeClusters` in
-the same namespace need different subdomains even when their root domains differ. CAPL refuses
-to modify a `Service` or `EndpointSlice` of the same name that it does not own, and reports an
-error on the `LinodeCluster` reconcile instead.
+When the endpoint hostname changes, or the cluster stops using DNS load balancing, CAPL
+deletes the `Service` it created. CAPL refuses to modify a `Service` or `EndpointSlice` of the
+same name that it does not own, and reports an error on the `LinodeCluster` reconcile instead.
 
 ### Which addresses are published
 
@@ -102,6 +101,17 @@ to the existing `.:53` server block, next to the `kubernetes` plugin:
 `fallthrough` inside `k8s_external` passes every other name in `test.net` on to `forward`, so
 it still resolves through public DNS. Plugin order in a server block is fixed by CoreDNS, so
 `rewrite` always runs before `kubernetes` and `k8s_external`.
+
+The `rewrite` rule takes the endpoint hostname away from public DNS. If the `Service` has no
+addresses, or does not exist, `k8s_external` falls through and `forward` sends the rewritten
+name (`test-cluster-abc123-<hash>.default.test.net`) upstream, not the original one. The
+hostname then does not resolve at all, even when its public records exist. Add the rule only
+while the inventory can answer, and remove it when it cannot:
+
+- Wait for the `<service>-ipv4` or `<service>-ipv6` `EndpointSlice`. CAPL creates a slice only
+  when it has addresses, and deletes it when the last one is removed.
+- Drop the rule when the `Service` is deleted: CAPL deletes it when the hostname changes or
+  the cluster stops using DNS load balancing.
 
 With this, a query for `test-cluster-abc123.test.net` from the management cluster returns
 the published control plane addresses as soon as CAPL records them: the same set as the

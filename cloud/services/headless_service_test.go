@@ -182,10 +182,24 @@ func (e *headlessTestEnv) deleteLinodeMachine(name string) {
 }
 
 // sliceAddresses returns the addresses in the EndpointSlice, or nil when it does not exist.
-func (e *headlessTestEnv) sliceAddresses(name string) []string {
+// serviceKey is the key of the inventory Service for the cluster's current hostname.
+func (e *headlessTestEnv) serviceKey() types.NamespacedName {
+	return types.NamespacedName{Name: HeadlessServiceName(e.scope.LinodeCluster), Namespace: headlessTestNamespace}
+}
+
+// sliceKey is the key of the inventory EndpointSlice for an address family, "ipv4" or "ipv6".
+func (e *headlessTestEnv) sliceKey(family string) types.NamespacedName {
+	key := e.serviceKey()
+	key.Name += "-" + family
+	return key
+}
+
+// sliceAddresses returns the addresses in the EndpointSlice of an address family, or nil
+// when there is no such slice.
+func (e *headlessTestEnv) sliceAddresses(family string) []string {
 	e.t.Helper()
 	slice := &discoveryv1.EndpointSlice{}
-	err := e.client.Get(context.Background(), types.NamespacedName{Name: name, Namespace: headlessTestNamespace}, slice)
+	err := e.client.Get(context.Background(), e.sliceKey(family), slice)
 	if apierrors.IsNotFound(err) {
 		return nil
 	}
@@ -206,7 +220,8 @@ func TestEnsureDNSHeadlessService_CreatesServiceAndSlices(t *testing.T) {
 
 	// Headless Service exists and is configured correctly.
 	svc := &corev1.Service{}
-	require.NoError(t, env.client.Get(ctx, types.NamespacedName{Name: "test-cluster", Namespace: headlessTestNamespace}, svc))
+	require.NoError(t, env.client.Get(ctx, env.serviceKey(), svc))
+	assert.Regexp(t, `^test-cluster-[0-9a-f]{8}$`, svc.Name)
 	assert.Equal(t, corev1.ClusterIPNone, svc.Spec.ClusterIP)
 	assert.Nil(t, svc.Spec.Selector)
 	require.Len(t, svc.Spec.Ports, 1)
@@ -217,16 +232,16 @@ func TestEnsureDNSHeadlessService_CreatesServiceAndSlices(t *testing.T) {
 
 	// IPv4 EndpointSlice has both IPv4 addresses.
 	v4 := &discoveryv1.EndpointSlice{}
-	require.NoError(t, env.client.Get(ctx, types.NamespacedName{Name: "test-cluster-ipv4", Namespace: headlessTestNamespace}, v4))
+	require.NoError(t, env.client.Get(ctx, env.sliceKey("ipv4"), v4))
 	assert.Equal(t, discoveryv1.AddressTypeIPv4, v4.AddressType)
-	assert.Equal(t, "test-cluster", v4.Labels[discoveryv1.LabelServiceName])
+	assert.Equal(t, svc.Name, v4.Labels[discoveryv1.LabelServiceName])
 	assert.Equal(t, endpointSliceManagedByValue, v4.Labels[discoveryv1.LabelManagedBy])
 	assert.Equal(t, []string{"192.0.2.10", "192.0.2.11"}, flattenSliceAddresses(v4))
 	require.Len(t, v4.OwnerReferences, 1)
-	assert.Equal(t, "test-cluster", v4.OwnerReferences[0].Name)
+	assert.Equal(t, svc.Name, v4.OwnerReferences[0].Name)
 
 	// IPv6 EndpointSlice has the single IPv6 address.
-	assert.Equal(t, []string{"2001:db8::1"}, env.sliceAddresses("test-cluster-ipv6"))
+	assert.Equal(t, []string{"2001:db8::1"}, env.sliceAddresses("ipv6"))
 }
 
 func TestEnsureDNSHeadlessService_UsesSubDomainOverride(t *testing.T) {
@@ -239,11 +254,12 @@ func TestEnsureDNSHeadlessService_UsesSubDomainOverride(t *testing.T) {
 	require.NoError(t, EnsureDNSHeadlessService(ctx, env.scope))
 
 	svc := &corev1.Service{}
-	require.NoError(t, env.client.Get(ctx, types.NamespacedName{Name: "custom-host", Namespace: headlessTestNamespace}, svc))
+	require.NoError(t, env.client.Get(ctx, env.serviceKey(), svc))
 
 	v4 := &discoveryv1.EndpointSlice{}
-	require.NoError(t, env.client.Get(ctx, types.NamespacedName{Name: "custom-host-ipv4", Namespace: headlessTestNamespace}, v4))
-	assert.Equal(t, "custom-host", v4.Labels[discoveryv1.LabelServiceName])
+	require.NoError(t, env.client.Get(ctx, env.sliceKey("ipv4"), v4))
+	assert.Regexp(t, `^custom-host-[0-9a-f]{8}$`, svc.Name)
+	assert.Equal(t, svc.Name, v4.Labels[discoveryv1.LabelServiceName])
 }
 
 // The first control plane machine must be published before any API-based readiness check
@@ -258,7 +274,7 @@ func TestEnsureDNSHeadlessService_PublishesFirstMachineBeforeItIsReady(t *testin
 	env.add(first)
 
 	require.NoError(t, EnsureDNSHeadlessService(ctx, env.scope))
-	assert.Equal(t, []string{"192.0.2.10"}, env.sliceAddresses("test-cluster-ipv4"))
+	assert.Equal(t, []string{"192.0.2.10"}, env.sliceAddresses("ipv4"))
 }
 
 // Only ExternalIP addresses are published: they match the public records, and VPC or
@@ -275,8 +291,8 @@ func TestEnsureDNSHeadlessService_PublishesOnlyExternalAddresses(t *testing.T) {
 	))
 
 	require.NoError(t, EnsureDNSHeadlessService(ctx, env.scope))
-	assert.Equal(t, []string{"192.0.2.10"}, env.sliceAddresses("test-cluster-ipv4"))
-	assert.Nil(t, env.sliceAddresses("test-cluster-ipv6"))
+	assert.Equal(t, []string{"192.0.2.10"}, env.sliceAddresses("ipv4"))
+	assert.Nil(t, env.sliceAddresses("ipv6"))
 }
 
 func TestEnsureDNSHeadlessService_NodeReplacement(t *testing.T) {
@@ -287,14 +303,14 @@ func TestEnsureDNSHeadlessService_NodeReplacement(t *testing.T) {
 	// A single control plane node serves the endpoint.
 	env.add(newControlPlaneMachine("old", 0, true, externalIP("192.0.2.10"), externalIP("2001:db8::10")))
 	require.NoError(t, EnsureDNSHeadlessService(ctx, env.scope))
-	assert.Equal(t, []string{"192.0.2.10"}, env.sliceAddresses("test-cluster-ipv4"))
-	assert.Equal(t, []string{"2001:db8::10"}, env.sliceAddresses("test-cluster-ipv6"))
+	assert.Equal(t, []string{"192.0.2.10"}, env.sliceAddresses("ipv4"))
+	assert.Equal(t, []string{"2001:db8::10"}, env.sliceAddresses("ipv6"))
 
 	// The replacement is still provisioning: it has no addresses yet. This must not stop
 	// the inventory from being reconciled.
 	env.add(newControlPlaneMachine("new", 1, false))
 	require.ErrorIs(t, EnsureDNSHeadlessService(ctx, env.scope), util.ErrReconcileAgain)
-	assert.Equal(t, []string{"192.0.2.10"}, env.sliceAddresses("test-cluster-ipv4"))
+	assert.Equal(t, []string{"192.0.2.10"}, env.sliceAddresses("ipv4"))
 
 	// The replacement has addresses but has not passed its readiness checks, so it is not
 	// handed out yet and the reconcile asks to be retried.
@@ -305,24 +321,24 @@ func TestEnsureDNSHeadlessService_NodeReplacement(t *testing.T) {
 	env.relist()
 	err := EnsureDNSHeadlessService(ctx, env.scope)
 	require.ErrorIs(t, err, util.ErrReconcileAgain)
-	assert.Equal(t, []string{"192.0.2.10"}, env.sliceAddresses("test-cluster-ipv4"))
+	assert.Equal(t, []string{"192.0.2.10"}, env.sliceAddresses("ipv4"))
 
 	// Once ready, both nodes serve the endpoint.
 	env.setMachineReady("new", true)
 	require.NoError(t, EnsureDNSHeadlessService(ctx, env.scope))
-	assert.Equal(t, []string{"192.0.2.10", "192.0.2.20"}, env.sliceAddresses("test-cluster-ipv4"))
+	assert.Equal(t, []string{"192.0.2.10", "192.0.2.20"}, env.sliceAddresses("ipv4"))
 
 	// The old Machine starts deleting (and draining): it is removed at once, while its
 	// LinodeMachine and Linode still exist. The IPv6 slice only had the old node and goes.
 	env.startDeletingMachine("old")
 	require.NoError(t, EnsureDNSHeadlessService(ctx, env.scope))
-	assert.Equal(t, []string{"192.0.2.20"}, env.sliceAddresses("test-cluster-ipv4"))
-	assert.Nil(t, env.sliceAddresses("test-cluster-ipv6"))
+	assert.Equal(t, []string{"192.0.2.20"}, env.sliceAddresses("ipv4"))
+	assert.Nil(t, env.sliceAddresses("ipv6"))
 
 	// After the old LinodeMachine is gone, the replacement stays the only backend.
 	env.deleteLinodeMachine("old")
 	require.NoError(t, EnsureDNSHeadlessService(ctx, env.scope))
-	assert.Equal(t, []string{"192.0.2.20"}, env.sliceAddresses("test-cluster-ipv4"))
+	assert.Equal(t, []string{"192.0.2.20"}, env.sliceAddresses("ipv4"))
 }
 
 func TestEnsureDNSHeadlessService_SkipsDeletingLinodeMachine(t *testing.T) {
@@ -337,31 +353,32 @@ func TestEnsureDNSHeadlessService_SkipsDeletingLinodeMachine(t *testing.T) {
 	env.add(kept)
 
 	require.NoError(t, EnsureDNSHeadlessService(ctx, env.scope))
-	assert.Equal(t, []string{"192.0.2.11"}, env.sliceAddresses("test-cluster-ipv4"))
+	assert.Equal(t, []string{"192.0.2.11"}, env.sliceAddresses("ipv4"))
 }
 
 func TestEnsureDNSHeadlessService_RefusesToTakeOverService(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
+	env := newHeadlessTestEnv(t)
 	existing := &corev1.Service{
-		ObjectMeta: metav1.ObjectMeta{Name: "test-cluster", Namespace: headlessTestNamespace},
+		ObjectMeta: metav1.ObjectMeta{Name: env.serviceKey().Name, Namespace: headlessTestNamespace},
 		Spec: corev1.ServiceSpec{
 			Type:      corev1.ServiceTypeClusterIP,
 			ClusterIP: "10.96.0.10",
 			Ports:     []corev1.ServicePort{{Port: 80}},
 		},
 	}
-	env := newHeadlessTestEnv(t, existing)
+	require.NoError(t, env.client.Create(ctx, existing))
 	env.add(newControlPlaneMachine("m1", 0, true, externalIP("192.0.2.10")))
 
 	err := EnsureDNSHeadlessService(ctx, env.scope)
 	require.ErrorIs(t, err, errNotOwned)
 
 	svc := &corev1.Service{}
-	require.NoError(t, env.client.Get(ctx, types.NamespacedName{Name: "test-cluster", Namespace: headlessTestNamespace}, svc))
+	require.NoError(t, env.client.Get(ctx, env.serviceKey(), svc))
 	assert.Equal(t, "10.96.0.10", svc.Spec.ClusterIP)
 	assert.Empty(t, svc.OwnerReferences)
-	assert.Nil(t, env.sliceAddresses("test-cluster-ipv4"))
+	assert.Nil(t, env.sliceAddresses("ipv4"))
 }
 
 func TestEnsureDNSHeadlessService_MultiLabelSubDomain(t *testing.T) {
@@ -378,7 +395,7 @@ func TestEnsureDNSHeadlessService_MultiLabelSubDomain(t *testing.T) {
 	assert.Regexp(t, `^admin-capl-e2e-[0-9a-f]{8}$`, name)
 	require.NoError(t, env.client.Get(ctx, types.NamespacedName{Name: name, Namespace: headlessTestNamespace}, svc))
 	assert.Equal(t, "admin.capl-e2e.example.com", svc.Annotations[ControlPlaneEndpointHostAnnotation])
-	assert.Equal(t, []string{"192.0.2.10"}, env.sliceAddresses(name+"-ipv4"))
+	assert.Equal(t, []string{"192.0.2.10"}, env.sliceAddresses("ipv4"))
 }
 
 func TestEnsureDNSHeadlessService_DeletesStaleServiceAfterRename(t *testing.T) {
@@ -394,14 +411,15 @@ func TestEnsureDNSHeadlessService_DeletesStaleServiceAfterRename(t *testing.T) {
 	env.add(newControlPlaneMachine("m1", 0, true, externalIP("192.0.2.10")))
 
 	require.NoError(t, EnsureDNSHeadlessService(ctx, env.scope))
-	require.NoError(t, env.client.Get(ctx, types.NamespacedName{Name: "test-cluster", Namespace: headlessTestNamespace}, &corev1.Service{}))
+	oldKey := env.serviceKey()
+	require.NoError(t, env.client.Get(ctx, oldKey, &corev1.Service{}))
 
 	env.scope.LinodeCluster.Spec.Network.DNSSubDomainOverride = "renamed"
 	require.NoError(t, EnsureDNSHeadlessService(ctx, env.scope))
 
-	err := env.client.Get(ctx, types.NamespacedName{Name: "test-cluster", Namespace: headlessTestNamespace}, &corev1.Service{})
+	err := env.client.Get(ctx, oldKey, &corev1.Service{})
 	assert.True(t, apierrors.IsNotFound(err), "expected the old Service to be deleted, got %v", err)
-	require.NoError(t, env.client.Get(ctx, types.NamespacedName{Name: "renamed", Namespace: headlessTestNamespace}, &corev1.Service{}))
+	require.NoError(t, env.client.Get(ctx, env.serviceKey(), &corev1.Service{}))
 	require.NoError(t, env.client.Get(ctx, types.NamespacedName{Name: "foreign", Namespace: headlessTestNamespace}, &corev1.Service{}))
 }
 
@@ -415,10 +433,10 @@ func TestEnsureDNSHeadlessService_CopiesWatchFilterLabel(t *testing.T) {
 	require.NoError(t, EnsureDNSHeadlessService(ctx, env.scope))
 
 	svc := &corev1.Service{}
-	require.NoError(t, env.client.Get(ctx, types.NamespacedName{Name: "test-cluster", Namespace: headlessTestNamespace}, svc))
+	require.NoError(t, env.client.Get(ctx, env.serviceKey(), svc))
 	assert.Equal(t, "shard-a", svc.Labels[clusterv1.WatchLabel])
 	v4 := &discoveryv1.EndpointSlice{}
-	require.NoError(t, env.client.Get(ctx, types.NamespacedName{Name: "test-cluster-ipv4", Namespace: headlessTestNamespace}, v4))
+	require.NoError(t, env.client.Get(ctx, env.sliceKey("ipv4"), v4))
 	assert.Equal(t, "shard-a", v4.Labels[clusterv1.WatchLabel])
 }
 
@@ -433,12 +451,13 @@ func TestDeleteDNSHeadlessServices(t *testing.T) {
 	env := newHeadlessTestEnv(t, foreign)
 	env.add(newControlPlaneMachine("m1", 0, true, externalIP("192.0.2.10")))
 	require.NoError(t, EnsureDNSHeadlessService(ctx, env.scope))
+	key := env.serviceKey()
 
 	// The cluster switches away from DNS load balancing.
 	env.scope.LinodeCluster.Spec.Network.LoadBalancerType = "NodeBalancer"
 	require.NoError(t, DeleteDNSHeadlessServices(ctx, env.scope))
 
-	err := env.client.Get(ctx, types.NamespacedName{Name: "test-cluster", Namespace: headlessTestNamespace}, &corev1.Service{})
+	err := env.client.Get(ctx, key, &corev1.Service{})
 	assert.True(t, apierrors.IsNotFound(err), "expected the inventory Service to be deleted, got %v", err)
 	require.NoError(t, env.client.Get(ctx, types.NamespacedName{Name: "foreign", Namespace: headlessTestNamespace}, &corev1.Service{}))
 }
@@ -490,7 +509,7 @@ func TestEnsureDNSHeadlessService_OrdersSameSecondMachinesByName(t *testing.T) {
 
 	for range 3 {
 		require.ErrorIs(t, EnsureDNSHeadlessService(ctx, env.scope), util.ErrReconcileAgain)
-		assert.Equal(t, []string{"192.0.2.10"}, env.sliceAddresses("test-cluster-ipv4"))
+		assert.Equal(t, []string{"192.0.2.10"}, env.sliceAddresses("ipv4"))
 		slices.Reverse(env.scope.LinodeMachines.Items)
 	}
 }
@@ -513,7 +532,7 @@ func TestHeadlessServiceName(t *testing.T) {
 		// pattern is matched against the whole name.
 		pattern string
 	}{
-		{name: "valid label is kept", subDomain: "test-cluster", pattern: `test-cluster`},
+		{name: "valid label gets the hash too", subDomain: "test-cluster", pattern: `test-cluster-[0-9a-f]{8}`},
 		{name: "dots become dashes", subDomain: "admin.capl-e2e", pattern: `admin-capl-e2e-[0-9a-f]{8}`},
 		{name: "upper case and underscores", subDomain: "Admin_API.Example", pattern: `admin-api-example-[0-9a-f]{8}`},
 		{name: "leading digit gets a prefix", subDomain: "1st.cluster", pattern: `capl-1st-cluster-[0-9a-f]{8}`},
@@ -535,6 +554,8 @@ func TestHeadlessServiceName(t *testing.T) {
 			cluster("admin.capl-e2e", "example.com"),
 			cluster("admin-capl-e2e", "example.com"),
 			cluster("admin.capl-e2e", "example.net"),
+			cluster("admin", "zone-a.example"),
+			cluster("admin", "zone-b.example"),
 			cluster(longLabel+".x", "example.com"),
 			cluster(longLabel+".y", "example.com"),
 		} {
