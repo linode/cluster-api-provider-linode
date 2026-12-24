@@ -175,35 +175,32 @@ func EnsureDNSHeadlessService(ctx context.Context, cscope *scope.ClusterScope) e
 // HeadlessServiceName returns the name of the headless Service that mirrors the control
 // plane endpoint of a DNS load-balanced LinodeCluster.
 //
-// The name is the DNS subdomain mapped to a single DNS label, followed by a hash of the
-// full endpoint hostname: invalid characters such as dots become '-', a leading
-// non-letter gets a "capl-" prefix, and the subdomain is shortened to fit when needed.
-// The hash is always added because the subdomain alone does not identify the endpoint:
-// "admin.zone-a.example" and "admin.zone-b.example" share the subdomain "admin", and
-// "admin.capl-e2e" maps to the same characters as "admin-capl-e2e". The full hostname is
-// recorded in the ControlPlaneEndpointHostAnnotation of the Service.
+// The name is "capl-", the DNS subdomain mapped to DNS label characters, and a hash of the
+// endpoint hostname: each run of characters other than letters and digits becomes a single
+// '-', letters are lowercased, and the subdomain is shortened to fit when needed. For
+// example, "api.prod" becomes "capl-api-prod-<hash>". The prefix guarantees the leading
+// letter a Service name needs. The hash is always added because the subdomain alone does
+// not identify the endpoint: "api.zone-a.example" and "api.zone-b.example" share the
+// subdomain "api", and "api.prod" maps to the same characters as "api-prod". The hostname
+// is recorded in the ControlPlaneEndpointHostAnnotation of the Service.
 func HeadlessServiceName(lc *v1alpha2.LinodeCluster) string {
-	name := strings.Map(func(r rune) rune {
-		switch {
-		case r >= 'a' && r <= 'z', r >= '0' && r <= '9', r == '-':
-			return r
-		case r >= 'A' && r <= 'Z':
-			return r + ('a' - 'A')
-		default:
-			return '-'
-		}
-	}, getSubDomain(lc))
-	name = strings.Trim(name, "-")
-	if name == "" || name[0] < 'a' || name[0] > 'z' {
-		name = "capl-" + name
-	}
+	words := strings.FieldsFunc(strings.ToLower(getSubDomain(lc)), func(r rune) bool {
+		return (r < 'a' || r > 'z') && (r < '0' || r > '9')
+	})
+	name := strings.Join(append([]string{"capl"}, words...), "-")
 
-	sum := sha256.Sum256([]byte(strings.ToLower(BuildFQDN(lc))))
+	sum := sha256.Sum256([]byte(endpointHost(lc)))
 	suffix := hex.EncodeToString(sum[:])[:headlessServiceNameHashLength]
 	if maxLen := validation.DNS1035LabelMaxLength - len(suffix) - 1; len(name) > maxLen {
-		name = name[:maxLen]
+		name = strings.TrimRight(name[:maxLen], "-")
 	}
-	return strings.TrimRight(name, "-") + "-" + suffix
+	return name + "-" + suffix
+}
+
+// endpointHost returns the control plane endpoint hostname of a DNS load-balanced
+// LinodeCluster in lower case, the form recorded in ControlPlaneEndpointHostAnnotation.
+func endpointHost(lc *v1alpha2.LinodeCluster) string {
+	return strings.ToLower(BuildFQDN(lc))
 }
 
 // errNotOwned is returned when an object with the inventory's name exists but is not
@@ -226,7 +223,7 @@ func ensureHeadlessService(ctx context.Context, cscope *scope.ClusterScope, name
 		if svc.Annotations == nil {
 			svc.Annotations = map[string]string{}
 		}
-		svc.Annotations[ControlPlaneEndpointHostAnnotation] = BuildFQDN(cscope.LinodeCluster)
+		svc.Annotations[ControlPlaneEndpointHostAnnotation] = endpointHost(cscope.LinodeCluster)
 
 		svc.Spec.ClusterIP = corev1.ClusterIPNone
 		svc.Spec.Type = corev1.ServiceTypeClusterIP

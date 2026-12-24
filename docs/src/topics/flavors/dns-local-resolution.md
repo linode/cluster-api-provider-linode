@@ -8,8 +8,9 @@ nodes and tooling can reach the apiserver.
 To remove that delay, CAPL **automatically** mirrors the control plane endpoint into a
 headless `Service` and matching `EndpointSlices` in the management cluster for every DNS-type
 `LinodeCluster`. These objects are inert: a headless Service (`clusterIP: None`) creates no
-kube-proxy rules and is never resolved unless you explicitly point CoreDNS at it. They are
-owned by the `LinodeCluster`, so they are garbage collected when the cluster is deleted.
+kube-proxy rules and is never resolved unless you explicitly point CoreDNS at it. The
+`Service` is owned by the `LinodeCluster` and the `EndpointSlices` by the `Service`, so they
+are garbage collected when the cluster is deleted.
 
 CAPL reconciles this inventory before, and independently of, public DNS publication. If the
 Linode or Akamai DNS API fails, the `Service` and `EndpointSlices` are still created and kept
@@ -20,22 +21,22 @@ maintains:
 
 | Object | Name | Notes |
 |--------|------|-------|
-| `Service` (headless) | `test-cluster-abc123-<hash>` | apiserver port, no selector |
-| `EndpointSlice` | `test-cluster-abc123-<hash>-ipv4` | exists only while IPv4 backends exist |
-| `EndpointSlice` | `test-cluster-abc123-<hash>-ipv6` | exists only while IPv6 backends exist |
+| `Service` (headless) | `capl-test-cluster-abc123-<hash>` | apiserver port, no selector |
+| `EndpointSlice` | `capl-test-cluster-abc123-<hash>-ipv4` | exists only while IPv4 backends exist |
+| `EndpointSlice` | `capl-test-cluster-abc123-<hash>-ipv6` | exists only while IPv6 backends exist |
 
 All are labeled `app.kubernetes.io/managed-by: cluster-api-provider-linode`, and the `Service`
-carries the full endpoint hostname in the
+carries the full endpoint hostname, in lower case, in the
 `infrastructure.cluster.x-k8s.io/control-plane-endpoint-host` annotation.
 
-The `Service` name is the DNS subdomain (so `dnsSubDomainOverride` and `dnsUniqueIdentifier`
-apply) followed by `-` and a hash of the full endpoint hostname. A Service name must be a
-single DNS label, so dots and other invalid characters in the subdomain become `-`, a `capl-`
-prefix is added when it does not start with a letter, and the subdomain is shortened to fit
-63 characters. For example, `admin.capl-e2e` becomes `admin-capl-e2e-<hash>`. The hash keeps
-apart hostnames that would otherwise share a name, such as `admin.zone-a.example` and
-`admin.zone-b.example`, or `admin.capl-e2e.example.com` and `admin-capl-e2e.example.com`.
-Do not derive the name yourself: find the `Service` by its annotation, as shown below.
+The `Service` name is `capl-`, then the DNS subdomain (so `dnsSubDomainOverride` and
+`dnsUniqueIdentifier` apply), then `-` and a hash of the full endpoint hostname. A Service name
+must be a single DNS label, so the subdomain is lowercased, each run of characters other than
+letters and digits becomes a single `-`, and it is shortened to fit 63 characters. For
+example, `api.prod` becomes `capl-api-prod-<hash>`. The hash keeps apart hostnames that would
+otherwise share a name, such as `api.zone-a.example` and `api.zone-b.example`, or
+`api.prod.example.com` and `api-prod.example.com`. Do not derive the name yourself: find the
+`Service` by its annotation, as shown below.
 
 When the endpoint hostname changes, or the cluster stops using DNS load balancing, CAPL
 deletes the `Service` it created. CAPL refuses to modify a `Service` or `EndpointSlice` of the
@@ -70,21 +71,22 @@ objects with the [`k8s_external`](https://coredns.io/plugins/k8s_external/) plug
 [`rewrite`](https://coredns.io/plugins/rewrite/) rule maps the endpoint hostname to the
 `Service`, and `answer auto` restores the original name in the response.
 
-First look up the `Service` name for the hostname, for example `test-cluster-abc123.test.net`
-in namespace `default`:
+First look up the `Service` name for the hostname, written in lower case, for example
+`test-cluster-abc123.test.net` in namespace `default`:
 
 ```bash
 kubectl get service -n default -l app.kubernetes.io/managed-by=cluster-api-provider-linode \
   -o jsonpath='{range .items[?(@.metadata.annotations.infrastructure\.cluster\.x-k8s\.io/control-plane-endpoint-host=="test-cluster-abc123.test.net")]}{.metadata.name}{end}'
 ```
 
-Then add a `rewrite` rule for each hostname and one `k8s_external` block for the root domain
-to the existing `.:53` server block, next to the `kubernetes` plugin:
+Then add a `rewrite` rule for each hostname, with that `Service` name in place of
+`capl-test-cluster-abc123-<hash>`, and one `k8s_external` block for the root domain to the
+existing `.:53` server block, next to the `kubernetes` plugin:
 
 ```corefile
 .:53 {
     errors
-    rewrite name exact test-cluster-abc123.test.net test-cluster-abc123.default.test.net answer auto
+    rewrite name exact test-cluster-abc123.test.net capl-test-cluster-abc123-<hash>.default.test.net answer auto
     kubernetes cluster.local in-addr.arpa ip6.arpa {
         pods insecure
         fallthrough in-addr.arpa ip6.arpa
@@ -104,7 +106,7 @@ it still resolves through public DNS. Plugin order in a server block is fixed by
 
 The `rewrite` rule takes the endpoint hostname away from public DNS. If the `Service` has no
 addresses, or does not exist, `k8s_external` falls through and `forward` sends the rewritten
-name (`test-cluster-abc123-<hash>.default.test.net`) upstream, not the original one. The
+name (`capl-test-cluster-abc123-<hash>.default.test.net`) upstream, not the original one. The
 hostname then does not resolve at all, even when its public records exist. Add the rule only
 while the inventory can answer, and remove it when it cannot:
 
@@ -115,8 +117,7 @@ while the inventory can answer, and remove it when it cannot:
 
 With this, a query for `test-cluster-abc123.test.net` from the management cluster returns
 the published control plane addresses as soon as CAPL records them: the same set as the
-public records, without waiting for them to be published or to propagate. The CAPL DNS
-load-balancing E2E test resolves the endpoint through this configuration.
+public records, without waiting for them to be published or to propagate.
 
 ## Verify
 

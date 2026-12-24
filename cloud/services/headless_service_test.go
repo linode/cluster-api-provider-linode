@@ -221,7 +221,7 @@ func TestEnsureDNSHeadlessService_CreatesServiceAndSlices(t *testing.T) {
 	// Headless Service exists and is configured correctly.
 	svc := &corev1.Service{}
 	require.NoError(t, env.client.Get(ctx, env.serviceKey(), svc))
-	assert.Regexp(t, `^test-cluster-[0-9a-f]{8}$`, svc.Name)
+	assert.Regexp(t, `^capl-test-cluster-[0-9a-f]{8}$`, svc.Name)
 	assert.Equal(t, corev1.ClusterIPNone, svc.Spec.ClusterIP)
 	assert.Nil(t, svc.Spec.Selector)
 	require.Len(t, svc.Spec.Ports, 1)
@@ -258,7 +258,7 @@ func TestEnsureDNSHeadlessService_UsesSubDomainOverride(t *testing.T) {
 
 	v4 := &discoveryv1.EndpointSlice{}
 	require.NoError(t, env.client.Get(ctx, env.sliceKey("ipv4"), v4))
-	assert.Regexp(t, `^custom-host-[0-9a-f]{8}$`, svc.Name)
+	assert.Regexp(t, `^capl-custom-host-[0-9a-f]{8}$`, svc.Name)
 	assert.Equal(t, svc.Name, v4.Labels[discoveryv1.LabelServiceName])
 }
 
@@ -386,15 +386,16 @@ func TestEnsureDNSHeadlessService_MultiLabelSubDomain(t *testing.T) {
 	ctx := context.Background()
 	env := newHeadlessTestEnv(t)
 	env.add(newControlPlaneMachine("m1", 0, true, externalIP("192.0.2.10")))
-	env.scope.LinodeCluster.Spec.Network.DNSSubDomainOverride = "admin.capl-e2e"
+	env.scope.LinodeCluster.Spec.Network.DNSSubDomainOverride = "API.Prod"
 
 	require.NoError(t, EnsureDNSHeadlessService(ctx, env.scope))
 
 	svc := &corev1.Service{}
 	name := HeadlessServiceName(env.scope.LinodeCluster)
-	assert.Regexp(t, `^admin-capl-e2e-[0-9a-f]{8}$`, name)
+	assert.Regexp(t, `^capl-api-prod-[0-9a-f]{8}$`, name)
 	require.NoError(t, env.client.Get(ctx, types.NamespacedName{Name: name, Namespace: headlessTestNamespace}, svc))
-	assert.Equal(t, "admin.capl-e2e.example.com", svc.Annotations[ControlPlaneEndpointHostAnnotation])
+	// The hostname is recorded in lower case, so a lookup by annotation matches any spelling.
+	assert.Equal(t, "api.prod.example.com", svc.Annotations[ControlPlaneEndpointHostAnnotation])
 	assert.Equal(t, []string{"192.0.2.10"}, env.sliceAddresses("ipv4"))
 }
 
@@ -532,11 +533,13 @@ func TestHeadlessServiceName(t *testing.T) {
 		// pattern is matched against the whole name.
 		pattern string
 	}{
-		{name: "valid label gets the hash too", subDomain: "test-cluster", pattern: `test-cluster-[0-9a-f]{8}`},
-		{name: "dots become dashes", subDomain: "admin.capl-e2e", pattern: `admin-capl-e2e-[0-9a-f]{8}`},
-		{name: "upper case and underscores", subDomain: "Admin_API.Example", pattern: `admin-api-example-[0-9a-f]{8}`},
-		{name: "leading digit gets a prefix", subDomain: "1st.cluster", pattern: `capl-1st-cluster-[0-9a-f]{8}`},
-		{name: "too long is shortened", subDomain: longLabel + ".x", pattern: `a{54}-[0-9a-f]{8}`},
+		{name: "valid label", subDomain: "test-cluster", pattern: `capl-test-cluster-[0-9a-f]{8}`},
+		{name: "dots become dashes", subDomain: "api.prod", pattern: `capl-api-prod-[0-9a-f]{8}`},
+		{name: "upper case and underscores", subDomain: "Admin_API.Example", pattern: `capl-admin-api-example-[0-9a-f]{8}`},
+		{name: "runs of separators become one dash", subDomain: "a__.b--c", pattern: `capl-a-b-c-[0-9a-f]{8}`},
+		{name: "leading digit", subDomain: "1st.cluster", pattern: `capl-1st-cluster-[0-9a-f]{8}`},
+		{name: "no letters or digits", subDomain: "_._", pattern: `capl-[0-9a-f]{8}`},
+		{name: "too long is shortened", subDomain: longLabel + ".x", pattern: `capl-a{49}-[0-9a-f]{8}`},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -551,11 +554,11 @@ func TestHeadlessServiceName(t *testing.T) {
 		t.Parallel()
 		names := map[string]string{}
 		for _, lc := range []*infrav1alpha2.LinodeCluster{
-			cluster("admin.capl-e2e", "example.com"),
-			cluster("admin-capl-e2e", "example.com"),
-			cluster("admin.capl-e2e", "example.net"),
-			cluster("admin", "zone-a.example"),
-			cluster("admin", "zone-b.example"),
+			cluster("api.prod", "example.com"),
+			cluster("api-prod", "example.com"),
+			cluster("api.prod", "example.net"),
+			cluster("api", "zone-a.example"),
+			cluster("api", "zone-b.example"),
 			cluster(longLabel+".x", "example.com"),
 			cluster(longLabel+".y", "example.com"),
 		} {
