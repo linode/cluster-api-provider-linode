@@ -33,5 +33,7 @@
 - [Development](./developers/development.md)
     - [Releasing](./developers/releasing.md)
     - [Testing](./developers/testing.md)
+    - [Controller State Machines](./developers/state-machines.md)
+    - [Performance Review](./developers/performance.md)
 - [Reference](./reference/out.md)
 - [Troubleshooting](./topics/troubleshooting.md)

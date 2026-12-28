@@ -34,6 +34,11 @@ run = [{ task = "fmt" }, { task = "vet" }, { task = "lint" }, { task = "chainsaw
 description = "[verify] Run lint, Chainsaw lint, API lint, nilcheck, vulncheck, test, and build; regenerates and formats files."
 run = [{ task = "lint" }, { task = "chainsaw-lint" }, { task = "lint-api" }, { task = "nilcheck" }, { task = "vulncheck" }, { task = "test" }, { task = "build" }]
 
+[tasks.tla]
+description = "[verify] Check the controller TLA+ models and expected counterexamples; cache TLC and write traces under bin/tlc/."
+tools = { java = "temurin-21.0.13+9.0.LTS" }
+run = "hack/tla/check.sh"
+
 [tasks.fmt]
 description = "[check] Format Go sources in place."
 run = "make fmt"
