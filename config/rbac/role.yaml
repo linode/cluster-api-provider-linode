@@ -9,6 +9,7 @@ rules:
   resources:
   - events
   - secrets
+  - services
   verbs:
   - create
   - delete
@@ -33,6 +34,18 @@ rules:
   verbs:
   - get
   - list
+  - watch
+- apiGroups:
+  - discovery.k8s.io
+  resources:
+  - endpointslices
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
   - watch
 - apiGroups:
   - events.k8s.io
